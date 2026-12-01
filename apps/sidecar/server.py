@@ -1340,12 +1340,23 @@ def main():
     if args.diagnostics:
         import faulthandler
         faulthandler.dump_traceback_later(60, repeat=True)
-    from filelock import FileLock
+    from filelock import FileLock, Timeout
     args.data.mkdir(parents=True, exist_ok=True)
-    with FileLock(args.data / ".lock", timeout=0):
-        keep_log(args.data)
+    # Before anything can fail: the desktop app hides stderr, so the log is the only record of why it did not start.
+    keep_log(args.data)
+    lock = FileLock(args.data / ".lock", timeout=0)
+    try:
+        held = lock.acquire()
+    except Timeout:
+        log.error('Startup: another Echoroo Lite process is using the data folder %s', args.data)
+        raise
+    with held:
         token = secrets.token_urlsafe(32)
-        app = create_app(args.data.resolve(), args.models.resolve(), token)
+        try:
+            app = create_app(args.data.resolve(), args.models.resolve(), token)
+        except Exception:
+            log.exception('Startup: the data folder %s could not be opened', args.data)
+            raise
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             sock.listen(128)

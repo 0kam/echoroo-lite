@@ -43,6 +43,8 @@ class LabelStoreCheck(unittest.TestCase):
                 db.execute('''INSERT INTO picked_sounds(recording_id,start_s,end_s,species,background,quality)
                     VALUES(3,0,5,'Horornis diphone','["Parus minor","Nonexistent bird"]','A')''')
                 db.execute('DROP TABLE labels')
+                # 0.2.2's species table had no ranks; moving the sound map's answers needs `rank`.
+                db.executescript("DELETE FROM species WHERE rank<>'species'; ALTER TABLE species DROP COLUMN rank;")
                 db.execute('PRAGMA user_version=7')
             self.assertTrue(initialize(root))
             from species import initialize_species

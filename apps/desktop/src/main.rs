@@ -17,11 +17,12 @@ struct Connection {
 }
 struct Sidecar {
     child: Mutex<Option<Child>>,
-    connection: Result<Connection, String>,
+    /// On failure `{"error": message key, "data_folder": path}`, so the page can point at sidecar.log.
+    connection: Result<Connection, serde_json::Value>,
 }
 
 #[tauri::command]
-fn connection(state: tauri::State<Sidecar>) -> Result<Connection, String> {
+fn connection(state: tauri::State<Sidecar>) -> Result<Connection, serde_json::Value> {
     state.connection.clone()
 }
 
@@ -230,7 +231,7 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or(app.path().app_data_dir()?);
             let resources = app.path().resource_dir()?;
-            let sidecar = match launch(data, resources) {
+            let sidecar = match launch(data.clone(), resources) {
                 Ok((child, connection)) => Sidecar {
                     child: Mutex::new(Some(child)),
                     connection: Ok(connection),
@@ -239,7 +240,11 @@ fn main() {
                     eprintln!("Sidecar startup: {error}");
                     Sidecar {
                         child: Mutex::new(None),
-                        connection: Err("disconnected".into()),
+                        // The sidecar logged why it stopped in sidecar.log in the data folder.
+                        connection: Err(serde_json::json!({
+                            "error": "startup_failed",
+                            "data_folder": data,
+                        })),
                     }
                 }
             };
