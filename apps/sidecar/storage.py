@@ -230,6 +230,8 @@ def initialize(root):
             db.execute('ALTER TABLE test_phases ADD COLUMN fixed_at TEXT')
         import sharing
         db.executescript(sharing.SCHEMA)
+        import species
+        species.upgrade_table(db)
         merge_labels(db)
         if columns(db, 'custom_models_v6'):
             fields = 'id,dataset_id,species_id,run_id,snapshot,artifact_path,artifact_sha256,scores_path,scores_sha256,created_at'

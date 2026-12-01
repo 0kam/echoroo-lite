@@ -101,7 +101,7 @@
     {:else}
       <div class="page"><div class="panel empty" role="status">
         <p class:error={!!app.connectionError}>{t(app.connectionError || 'connecting')}</p>
-        {#if (app.connectionError === 'data_incompatible' || app.connectionError === 'data_newer') && app.dataFolder}<p>{t('dataFolderPath')} <code>{app.dataFolder}</code></p>{/if}
+        {#if ['data_incompatible', 'data_newer', 'startup_failed'].includes(app.connectionError) && app.dataFolder}<p>{t('dataFolderPath')} <code>{app.dataFolder}</code></p>{/if}
         {#if app.connectionError === 'data_newer'}<UpdateControl page quiet />
         {:else if app.connectionError}<button class="button" onclick={() => location.reload()}>{t('retryConnection')}</button>{/if}
       </div></div>

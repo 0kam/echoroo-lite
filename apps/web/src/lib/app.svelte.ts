@@ -101,7 +101,13 @@ export function startSession() {
       app.ai = await api<ModelSettings>('/models');
       await refreshCatalog(); app.connected = true;
     }
-    catch (e) { app.connectionError = e instanceof Error ? e.message : 'unknown_error'; return; }
+    catch (e) {
+      // The desktop app rejects with `{ error, data_folder }` when the sidecar did not start.
+      const failure = e as { error?: string; data_folder?: string } | null;
+      if (failure?.error) { app.connectionError = failure.error; app.dataFolder = failure.data_folder ?? ''; }
+      else app.connectionError = e instanceof Error ? e.message : 'unknown_error';
+      return;
+    }
     timer = setInterval(async () => {
       if (polling) return;
       polling = true;

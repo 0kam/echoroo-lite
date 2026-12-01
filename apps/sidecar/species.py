@@ -64,17 +64,23 @@ SPECIES_COLUMNS = (('labels', 'taxon_id'), ('validation_sessions', 'species_id')
                    ('custom_models', 'species_id'), ('quiz_clips', 'species_id'), ('search_runs', 'species_id'))
 
 
+def upgrade_table(db):
+    """Create the species table, or add the columns an earlier version's lacks.
+    `storage.initialize` needs this before the 0.2 answers move into labels, which reads `rank`."""
+    db.execute("""CREATE TABLE IF NOT EXISTS species (
+        id TEXT PRIMARY KEY, scientific_name TEXT NOT NULL UNIQUE,
+        names TEXT NOT NULL DEFAULT '{}')""")
+    if 'accepted_id' not in columns(db, 'species'):
+        # The species this row is another name of; NULL for a species in its own right.
+        db.execute('ALTER TABLE species ADD COLUMN accepted_id TEXT REFERENCES species')
+    if 'rank' not in columns(db, 'species'):
+        # 'family' rows ("〇〇科の一種") hold answers that stop at the family; they are never listed as species.
+        db.execute("ALTER TABLE species ADD COLUMN rank TEXT NOT NULL DEFAULT 'species'")
+
+
 def initialize_species(root):
     with connect(root) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS species (
-            id TEXT PRIMARY KEY, scientific_name TEXT NOT NULL UNIQUE,
-            names TEXT NOT NULL DEFAULT '{}')""")
-        if 'accepted_id' not in {r['name'] for r in db.execute('PRAGMA table_info(species)')}:
-            # The species this row is another name of; NULL for a species in its own right.
-            db.execute('ALTER TABLE species ADD COLUMN accepted_id TEXT REFERENCES species')
-        if 'rank' not in {r['name'] for r in db.execute('PRAGMA table_info(species)')}:
-            # 'family' rows ("〇〇科の一種") hold answers that stop at the family; they are never listed as species.
-            db.execute("ALTER TABLE species ADD COLUMN rank TEXT NOT NULL DEFAULT 'species'")
+        upgrade_table(db)
         existing = {r[0] for r in db.execute("SELECT scientific_name FROM species")}
         db.executemany("INSERT INTO species(id,scientific_name) VALUES(?,?)",
                        ((str(uuid4()), name) for name in bundled_names() if name not in existing))
