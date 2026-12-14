@@ -179,8 +179,8 @@ def instruments(stages,variant,models,scratch):
                 "(np.pad(chunk, (0, -len(chunk) % 160000)) if len(chunk)%160000 else chunk).reshape(-1,160000).astype(np.float32,copy=False)")
         stack.enter_context(patch('analysis.infer_onnx',lambda detector,engine,*a,**kw:
             stages.wrap('inference.'+engine,infer)(detector,engine,*a,**kw)))
-        original_read=sf.read
-        stack.enter_context(patch('analysis.sf.read',stages.wrap('decode',original_read)))
+        original_read=analysis.read_samples
+        stack.enter_context(patch('analysis.read_samples',stages.wrap('decode',original_read)))
         resample=analysis.resample
         if variant=='fft':
             from scipy.signal import resample as fft
@@ -200,7 +200,7 @@ def instruments(stages,variant,models,scratch):
             pool=stack.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix='audio-prefetch'))
             raw_read=original_read; cached={}; future=None; next_index=0
             def prepare(path):
-                with stages.time('decode'): native,rate=raw_read(path,dtype='float32')
+                with stages.time('decode'): native,rate,_=raw_read(path)
                 with stages.time('resample'): converted=resample(native,rate)
                 return native,rate,converted
             def prefetched(path,**kwargs):
@@ -211,12 +211,12 @@ def instruments(stages,variant,models,scratch):
                 if next_index<len(recording_paths):
                     future=pool.submit(prepare,recording_paths[next_index]); next_index+=1
                 cached[id(native)]=converted
-                return native,rate
-            stack.enter_context(patch('analysis.sf.read',prefetched))
+                return native,rate,1
+            stack.enter_context(patch('analysis.read_samples',prefetched))
             stack.enter_context(patch('analysis.resample',lambda audio,rate:cached.pop(id(audio))))
         if variant=='blocks':
-            def blocked(path,**kwargs): return np.concatenate(list(sf.blocks(path,blocksize=48000*30,**kwargs))),sf.info(path).samplerate
-            stack.enter_context(patch('analysis.sf.read',stages.wrap('decode',blocked)))
+            def blocked(path,**kwargs): return np.concatenate(list(sf.blocks(path,blocksize=48000*30,dtype="float32",**kwargs))),sf.info(path).samplerate,1
+            stack.enter_context(patch('analysis.read_samples',stages.wrap('decode',blocked)))
         original_npz=np.savez_compressed
         def npz(file,**arrays):
             name=str(file if isinstance(file,(str,os.PathLike)) else file.name)

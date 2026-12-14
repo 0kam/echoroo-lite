@@ -163,7 +163,7 @@ class AnalysisCostsTest(unittest.TestCase):
                 self.assertEqual(client.put('/models',json=selection).status_code,200)
                 expected = [dict(engine=engine,recordings=2,seconds=17.875) for engine in REGISTRY]
                 self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],expected)
-                with patch('analysis.sf.read',wraps=sf.read) as read, \
+                with patch('analysis.read_samples',wraps=analysis.read_samples) as read, \
                         patch('analysis.resample',wraps=analysis.resample) as resample:
                     self.assertEqual(client.post('/jobs',json={'dataset_id':1}).status_code,200)
                     self.assertEqual(wait_job(client)['status'],'complete')
@@ -219,7 +219,7 @@ class AnalysisCostsTest(unittest.TestCase):
                 self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],[])
                 (directory/REGISTRY['kinglet-s']['files'][0]).write_bytes(b'kinglet-s')
                 client.put('/models',json={'main':'kinglet-xs','extra':['birdnet']})
-                with patch('analysis.sf.read',side_effect=RuntimeError('Decode failed')):
+                with patch('analysis.read_samples',side_effect=RuntimeError('Decode failed')):
                     self.assertEqual(client.post('/jobs',json={'dataset_id':1}).status_code,200)
                     failed = wait_job(client)
                 self.assertEqual((failed['status'],failed['error']),('failed','unreadable_audio'))

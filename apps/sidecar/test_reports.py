@@ -25,7 +25,7 @@ class ReportCheck(unittest.TestCase):
             (root/'models.json').write_text(json.dumps({'main':'perch','extra':['birdnet'],'confirmed':True}))
             for name, seconds in [('235945', 30), ('120000', 17)]:
                 day = '20240808' if name == '235945' else '20240809'
-                sf.write(root / f'rec_{day}_{name}.wav', np.ones(24000 * seconds, dtype=np.float32) * .1, 24000)
+                sf.write(root / f'rec_{day}_{name}.wav', np.tile([.25, -.25], (24000 * seconds, 1)), 24000)
             with TestClient(create_app(root, root, 'test'), headers={'Authorization': 'Bearer test'}) as client:
                 client.post('/imports', json=dict(folder=str(root), site_name='=formula', dataset_name='Test', timezone='Asia/Tokyo', latitude=35, longitude=138))
                 taxon = client.get('/species?q=ウグイス').json()[0]
@@ -90,6 +90,7 @@ class ReportCheck(unittest.TestCase):
                     self.assertEqual(exported[0]['site_name'], "'=formula")
                     audio, rate = sf.read(io.BytesIO(package.read(exported[0]['audio_file'])))
                     self.assertEqual((len(audio), rate), (96000, 32000))
+                    self.assertAlmostEqual(audio.mean(), .25, places=4)
                     quality = list(csv.DictReader(io.StringIO(package.read('quality.csv').decode('utf-8-sig'))))[0]
                     self.assertEqual((quality['precision'], quality['recall'], quality['quality']), ('', '', 'not_evaluated'))
                 with connect(root) as db:

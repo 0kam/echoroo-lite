@@ -2,6 +2,7 @@
 import base64
 import json
 import math
+import struct
 from pathlib import Path
 from typing import Literal
 
@@ -49,24 +50,98 @@ def resample(audio, rate):
     return resample_poly(audio, 32000 // gcd, rate // gcd)
 
 
+def _channel_blocks(sound, first, last):
+    if sound.format == "MP3":
+        # Independent, aligned reads keep byte ranges identical. Include preceding frames
+        # in the same read so the MP3 decoder does not insert silence after a seek.
+        size = 10 * sound.samplerate
+        for start in range(first - first % size, last, size):
+            begin = max(0, start - 2 * sound.samplerate)
+            block, _ = sf.read(sound.name, start=begin, stop=min(start + size, last), dtype="float32")
+            yield block[max(start, first) - begin:, 0]
+    else:
+        sound.seek(first)
+        for start in range(first, last, 16384):
+            block = sound.read(min(16384, last - start), dtype="float32")
+            yield block[:, 0]
+
+
+def read_samples(path, start=0, stop=None, *, reference=False):
+    """Read native-rate mono samples, returning the original rate and channel count."""
+    with sf.SoundFile(path) as sound:
+        last = sound.frames if stop is None else min(stop, sound.frames)
+        if reference or sound.channels == 1:
+            sound.seek(start)
+            samples = sound.read(last - start, dtype="float32")
+            # Existing stereo reference searches and quizzes use the two-channel average.
+            if samples.ndim == 2:
+                samples = samples.mean(axis=1)
+        else:
+            # Keep only one channel in memory even for whole-recording inference.
+            samples = np.empty(last - start, dtype=np.float32)
+            offset = 0
+            for block in _channel_blocks(sound, start, last):
+                samples[offset:offset + len(block)] = block
+                offset += len(block)
+            if offset != len(samples):
+                raise CatalogError("unreadable_audio")
+        return samples, sound.samplerate, sound.channels
+
+
+def playback_wav(path):
+    """Expose channel zero as a seekable float WAV without copying a whole recording."""
+    try:
+        info = sf.info(path)
+    except (RuntimeError, OSError):
+        raise CatalogError("unreadable_audio") from None
+    if info.channels == 1:
+        return None
+    rate, size = info.samplerate, info.frames * 4
+    fmt = b"fmt " + struct.pack("<IHHIIHH", 16, 3, 1, rate, rate * 4, 4, 32)
+    if size + 36 <= 0xffffffff:
+        header = b"RIFF" + struct.pack("<I", size + 36) + b"WAVE" + fmt + b"data" + struct.pack("<I", size)
+    else:
+        # RF64 carries 64-bit lengths for recordings longer than the RIFF limit.
+        lengths = struct.pack("<IQQQI", 28, size + 72, size, info.frames, 0)
+        header = b"RF64\xff\xff\xff\xffWAVEds64" + lengths + fmt + b"data\xff\xff\xff\xff"
+
+    def chunks(start, end):
+        if start < len(header):
+            yield header[start:end]
+        if end <= len(header):
+            return
+        # A browser's byte range may start or end partway through a sample.
+        first, skip = divmod(max(0, start - len(header)), 4)
+        remaining = end - max(start, len(header))
+        with sf.SoundFile(path) as sound:
+            for block in _channel_blocks(sound, first, (end - len(header) + 3) // 4):
+                data = block.astype("<f4", copy=False).tobytes()[skip:skip + remaining]
+                yield data
+                remaining -= len(data)
+                skip = 0
+
+    return len(header) + size, chunks
+
+
 def read_interval(row, start, end, maximum=60, *, native_rate=False):
     if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end <= row["seconds"]
             and end - start <= maximum + 1e-9):
         raise CatalogError("invalid_interval")
     path = checked_source(row)
     first, last = math.floor(start * row["sample_rate"]), math.ceil(end * row["sample_rate"])
+    reference = "kind" in row.keys() and row["kind"] == "reference"
     try:
-        samples, rate = sf.read(path, start=first, stop=last, dtype="float32", always_2d=True)
+        mono, rate, channels = read_samples(path, first, last, reference=reference)
     except (RuntimeError, OSError):
         raise CatalogError("unreadable_audio") from None
-    if not len(samples) or not np.isfinite(samples).all():
+    if not len(mono) or not np.isfinite(mono).all():
         raise CatalogError("unreadable_audio")
     checked_source(row)
-    mono = samples.mean(axis=1)
     return (mono if native_rate else resample(mono, rate)), {
         "requested_start_s": start, "requested_end_s": end,
-        "start_s": first / rate, "end_s": (first + len(samples)) / rate,
-        "source_sample_rate": rate, "source_channels": samples.shape[1], "sample_rate": rate if native_rate else 32000}
+        "start_s": first / rate, "end_s": (first + len(mono)) / rate,
+        **({} if reference else {"channel_index": 0}),
+        "source_sample_rate": rate, "source_channels": channels, "sample_rate": rate if native_rate else 32000}
 
 
 def _mel_power(power, frequencies, rows=256):
