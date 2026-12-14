@@ -58,12 +58,15 @@ class PrefetchTest(unittest.TestCase):
             rows = []
             for index, (rate, seconds) in enumerate(((44100, 320.125), (48000, 7.75))):
                 path = Path(folder)/f'{index}.flac'
-                sf.write(path, rng.normal(0, .1, round(rate*seconds)).astype(np.float32), rate, subtype='PCM_16')
+                samples = rng.normal(0, .1, round(rate*seconds)).astype(np.float32)
+                sf.write(path, np.column_stack([samples, -samples]) if index else samples, rate, subtype='PCM_16')
                 rows.append(record(path, index+1))
             for engine in ('kinglet-b', 'kinglet-s', 'kinglet-xs'):
                 with self.subTest(engine=engine), analysis.prefetch_audio(rows) as read:
                     for row in rows:
                         native, rate = sf.read(row['path'], dtype='float32')
+                        if native.ndim == 2:
+                            native = native[:, 0]
                         original_calls, streamed_calls = [], []
                         expected = analysis.infer_onnx(WaveSession(engine, original_calls), engine,
                                                       analysis.resample(native, rate), 14795)
@@ -84,8 +87,8 @@ class PrefetchTest(unittest.TestCase):
             prepared[index].set()
             return np.zeros((len(samples)*32000+rate-1)//rate, dtype=np.float32)
         def reading(path, start, stop, **kwargs):
-            return np.zeros(stop-start, dtype=np.float32), 48000
-        with patch('analysis.checked_source', return_value='unused'), patch('analysis.sf.read', side_effect=reading), \
+            return np.zeros(stop-start, dtype=np.float32), 48000, 1
+        with patch('analysis.checked_source', return_value='unused'), patch('analysis.read_samples', side_effect=reading), \
                 patch('analysis.resample', side_effect=convert):
             with analysis.prefetch_audio([row]) as read:
                 audio = read(row)
@@ -96,7 +99,7 @@ class PrefetchTest(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
             self.assertFalse(any(t.name.startswith('analysis-audio') for t in threading.enumerate()))
         with patch('analysis.checked_source', return_value='unused'), \
-                patch('analysis.sf.read', side_effect=RuntimeError('Decode failed')):
+                patch('analysis.read_samples', side_effect=RuntimeError('Decode failed')):
             with self.assertRaisesRegex(CatalogError, 'unreadable_audio'), analysis.prefetch_audio([row]) as read:
                 read(row)[0:SIZE]
         self.assertFalse(any(t.name.startswith('analysis-audio') for t in threading.enumerate()))

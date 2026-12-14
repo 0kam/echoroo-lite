@@ -163,8 +163,10 @@ class SidecarCheck(unittest.TestCase):
                 self.assertEqual(candidate["species_id"], original_id)
 
     def test_perch_only_analysis_uses_japan_candidates(self):
+        inputs_seen = []
         class Session:
             def run(self, outputs, inputs):
+                inputs_seen.append(inputs['inputs'])
                 return np.ones((1, 1536), dtype=np.float32), np.array([[2, 1]], dtype=np.float32)
 
         with tempfile.TemporaryDirectory() as temp:
@@ -176,7 +178,7 @@ class SidecarCheck(unittest.TestCase):
             (models / "perch-labels/assets/labels.csv").write_text(
                 "inat2024_fsd50k\nHorornis diphone\nAbavorana luctuosa\n", encoding="utf-8")
             audio = root / "SMOKE_20240808_060000.wav"
-            sf.write(audio, np.zeros(160000, dtype=np.float32), 32000)
+            sf.write(audio, np.tile([.25, -.25], (160000, 1)), 32000)
             data = root / "data"
             with TestClient(create_app(data, models, "test"), headers={"Authorization": "Bearer test"}) as client:
                 imported = client.post("/imports", json={"folder": str(root), "site_name": "Test", "dataset_name": "Test",
@@ -189,9 +191,50 @@ class SidecarCheck(unittest.TestCase):
                 with patch("analysis.load_perch", return_value=(Session(), "perch-sha")):
                     run(data, models, job, [record], {"latitude": 35, "longitude": 138}, threading.Event())
                 self.assertEqual(client.get("/catalog").json()["jobs"][0]["status"], "complete")
+                self.assertEqual(len(inputs_seen), 1)
+                np.testing.assert_array_equal(inputs_seen[0], np.full((1, 160000), .25))
                 results = client.get(f"/recordings/{record['id']}/results").json()
                 self.assertEqual([result["engine"] for result in results], ["perch"])
+                self.assertEqual(results[0]["metadata"]["channel_index"], 0)
                 self.assertEqual({row["label"] for row in results[0]["candidates"]}, {"Horornis diphone"})
+
+    def test_multichannel_recordings_use_only_the_first_channel(self):
+        from audio import read_interval, spectrogram
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "audio"
+            folder.mkdir()
+            rate = 24000
+            tone = np.sin(2 * np.pi * 1000 * np.arange(12 * rate) / rate) * .25
+            for ext, channels in (("wav", 2), ("flac", 4), ("mp3", 2)):
+                sf.write(folder / f"20240808_06000{channels}.{ext}", np.column_stack([tone, -tone] * (channels // 2)), rate)
+            sf.write(folder / "20240808_060005.wav", np.empty((0, 2)), rate)
+            body = dict(folder=str(folder), site_name="Test", dataset_name="Test", timezone="Asia/Tokyo", latitude=35, longitude=138)
+            with TestClient(create_app(root / "data", root, "test"), headers={"Authorization": "Bearer test"}) as client:
+                preview = client.post("/imports/preview", json=body).json()
+                self.assertEqual((preview["count"], preview["seconds"]), (3, 36))
+                self.assertEqual([item["code"] for item in preview["skipped"]], ["empty_audio"])
+                self.assertEqual(client.post("/imports", json=body).json()["count"], 3)
+                self.assertEqual(client.get("/recordings/999/audio").status_code, 404)
+                for row in client.get("/datasets/1/recordings").json():
+                    with self.subTest(path=row["path"]):
+                        decoded, _ = sf.read(row["path"], dtype="float32")
+                        samples, info = read_interval(row, 9.5, 10.5, native_rate=True)
+                        self.assertEqual((info["source_channels"], info["channel_index"]), (decoded.shape[1], 0))
+                        np.testing.assert_allclose(samples, decoded[228000:252000, 0], rtol=0, atol=1e-6)
+                        self.assertGreater(spectrogram(row, .5, 1.5)["db_max"], -40)
+                        url = f"/sources/recording/{row['id']}/audio"
+                        response = client.get(url)
+                        tail = client.get(f"/recordings/{row['id']}/audio", headers={"Range": "bytes=-16"})
+                        self.assertEqual(tail.content, response.content[-16:])
+                        played, played_rate = sf.read(io.BytesIO(response.content), dtype="float32")
+                        self.assertEqual(played_rate, rate)
+                        np.testing.assert_allclose(played, decoded[:, 0], rtol=0, atol=1e-6)
+                        for span in (slice(0, 2), slice(39, 52), slice(70001, 140003), slice(1010001, None)):
+                            partial = client.get(url, headers={"Range": f"bytes={span.start}-{span.stop - 1 if span.stop else ''}"})
+                            self.assertEqual(partial.status_code, 206)
+                            self.assertEqual(partial.content, response.content[span])
+                        self.assertEqual(client.get(url, headers={"Range": "bytes=9999999-"}).status_code, 416)
 
     def test_import_time_auth_duplicate_and_source_integrity(self):
         self.assertEqual(recording_time("rec_20240808_060000.wav", "Asia/Tokyo")[1], "2024-08-07T21:00:00+00:00")

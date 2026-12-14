@@ -19,7 +19,7 @@
 録音した場所を地図で選び、録音のフォルダを指定します。元のファイルは移動も変更もしません。
 はじめて使うときは解析に使う AI を選びます。そのとき、このパソコンで 1 時間の録音を解析するのにかかる時間を測ります。
 
-- 使える録音：録音機で録った WAV・FLAC・MP3（モノラル）
+- 使える録音：録音機で録った WAV・FLAC・MP3。複数チャンネルの録音では、最初のチャンネル（ステレオなら左）だけを解析・再生・書き出しに使います。
 - ファイル名に録音を始めた日時が必要です（例：`SM2-NP-05_20250710_100000.wav`、`REC_2025-07-10_10-00-00_001.wav`）
 
 [![動画：録音を追加して解析する（約2分）](docs/images/01-add-recordings.jpg)](https://youtu.be/sEFyyu5g3ZI)
@@ -91,7 +91,8 @@
 Echoroo Lite is a desktop app that finds bird calls in recordings with AI, lets a person listen and confirm them, and turns the results into biodiversity reports, for acoustic monitoring at sites such as Japan's OECM sites (自然共生サイト). Analysis runs on your PC without an internet connection. [Download](https://github.com/0kam/echoroo-lite/releases/latest) · [Installation guide](docs/install-guide.md) (Japanese)
 
 - **Japan only, non-commercial only**: species lists and names are built for birds in Japan, and the app includes BirdNET 2.4 (CC BY-NC-SA 4.0).
-- **Steps**: add a folder of mono WAV/FLAC/MP3 files whose names include the start time (e.g. `SM2-NP-05_20250710_100000.wav`) → listen to the AI's top sounds to confirm each species → check the AI's answers (up to 60 sounds) to set the cut-off score for its time charts → export an HTML report with CSV and audio files.
+- **Recordings** can be WAV, FLAC or MP3. Analysis, playback and export use only the first channel (left in stereo).
+- **Steps**: add a folder of recordings whose names include the start time (e.g. `SM2-NP-05_20250710_100000.wav`) → listen to the AI's top sounds to confirm each species → check the AI's answers (up to 60 sounds) to set the cut-off score for its time charts → export an HTML report with CSV and audio files.
 - **More**: find species the AIs do not cover from a reference call (similarity is not an identification probability), grow an AI for one species from about 20 answers, explore a sound map (experimental), and practise with a bird-call quiz.
 - **AIs**: Perch V2 (default), [Kinglet](https://github.com/0kam/kinglet) B/S/XS (small models covering the same species as Perch), BirdNET 2.4 and BirdNET+ V3.0 preview for comparison.
 - **Requirements**: Windows 10/11 x64, macOS 12+ on Apple silicon, or Linux x86_64. 8 GB RAM recommended. Installers are unsigned.

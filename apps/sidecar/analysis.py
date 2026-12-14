@@ -12,9 +12,8 @@ from contextlib import contextmanager, nullcontext, ExitStack
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
 
-from audio import resample
+from audio import read_samples, resample
 from models import REGISTRY, available, default_threshold, enabled_engines, main_engine, window_s, configure_birdnet, file_sha256
 
 from species import birdnet_species_mapping
@@ -283,8 +282,7 @@ def prefetch_audio(records):
         first = max(0, start // 32000 - edge)
         last = (start + size) // 32000 + edge
         try:
-            native, rate = sf.read(checked_source(record), start=first * rate,
-                                   stop=min(frames, last * rate), dtype='float32')
+            native, rate, _ = read_samples(checked_source(record), start=first * rate, stop=min(frames, last * rate))
         except (OSError, RuntimeError):
             raise CatalogError('unreadable_audio') from None
         converted = resample(native, rate)
@@ -377,7 +375,7 @@ def save(root, job, recording, engine, meta, scores, candidates, embeddings=None
     np.savez_compressed(path, **scores)
     with (connect(root) if db is None else db) as db:
         aid = db.execute("INSERT INTO analyses(job_id,recording_id,engine,metadata,scores_path) VALUES(?,?,?,?,?)",
-                         (job, recording["id"], engine, json.dumps(meta), str(path))).lastrowid
+                         (job, recording["id"], engine, json.dumps({**meta, "channel_index": 0}), str(path))).lastrowid
         db.executemany("INSERT INTO candidates(analysis_id,start_s,end_s,label,score) VALUES(?,?,?,?,?)",
                        ((aid, *row) for row in candidates))
         if embeddings is not None and len(embeddings):
@@ -487,7 +485,10 @@ def run(root, models, job, records, site, cancel, pending=None, loaded=None):
                     path = checked_source(record)
                     audio = None
                     try:
-                        native, rate = (reader(record), 32000) if reader else sf.read(path, dtype='float32')
+                        if reader:
+                            native, rate = reader(record), 32000
+                        else:
+                            native, rate, _ = read_samples(path)
                     except (OSError, RuntimeError):
                         raise CatalogError('unreadable_audio') from None
                     if any(engine != 'birdnet' for engine in pairs):

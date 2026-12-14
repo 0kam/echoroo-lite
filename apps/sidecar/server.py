@@ -3,6 +3,7 @@ import argparse
 import json
 import logging
 import multiprocessing
+import re
 import secrets
 import socket
 import sys
@@ -17,7 +18,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from storage import SCHEMA_VERSION, CatalogError, checked_source, connect, initialize, preview_folder
@@ -1071,12 +1072,32 @@ def create_app(root, models, token):
         with lock:
             return import_recording(root, xc_id)
 
-    @app.get("/sources/{kind}/{source_id}/audio")
-    def source_audio(kind: Literal["recording", "reference"], source_id: int):
-        from audio import source
-        path = checked_source(source(root, kind, source_id))
+    def audio_response(row, kind, request):
+        from audio import playback_wav
+        path = checked_source(row)
+        if kind == "recording" and (wav := playback_wav(path)):
+            size, chunks = wav
+            start, end = 0, size
+            headers = {"Accept-Ranges": "bytes"}
+            span = re.fullmatch(r"bytes=(\d{0,20})-(\d{0,20})", request.headers.get("range", ""))
+            if span and any(span.groups()):
+                left, right = span.groups()
+                start = int(left) if left else max(0, size - int(right))
+                if left and right:
+                    end = min(size, int(right) + 1)
+                if start >= end:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+                headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
+            headers["Content-Length"] = str(end - start)
+            return StreamingResponse(chunks(start, end), 206 if "Content-Range" in headers else 200,
+                                     headers, media_type="audio/wav")
         media = {".wav": "audio/wav", ".flac": "audio/flac", ".mp3": "audio/mpeg"}
         return FileResponse(path, media_type=media.get(path.suffix.lower(), "application/octet-stream"))
+
+    @app.get("/sources/{kind}/{source_id}/audio")
+    def source_audio(kind: Literal["recording", "reference"], source_id: int, request: Request):
+        from audio import source
+        return audio_response(source(root, kind, source_id), kind, request)
 
     @app.get("/sources/{kind}/{source_id}/spectrogram")
     def source_spectrogram(kind: Literal["recording", "reference"], source_id: int,
@@ -1197,12 +1218,12 @@ def create_app(root, models, token):
             return [dict(r) for r in db.execute("SELECT * FROM site_recordings WHERE scope_id=? ORDER BY recorded_at", (dataset,))]
 
     @app.get("/recordings/{recording}/audio")
-    def audio(recording: int):
+    def audio(recording: int, request: Request):
         with connect(root) as db:
             row = db.execute("SELECT * FROM recordings WHERE id=?", (recording,)).fetchone()
         if row is None:
             raise HTTPException(404, "not_found")
-        return FileResponse(checked_source(row), media_type="audio/wav" if Path(row["path"]).suffix.lower() == ".wav" else "audio/flac")
+        return audio_response(row, "recording", request)
 
     @app.get("/recordings/{recording}/results")
     def results(recording: int):

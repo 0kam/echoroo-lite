@@ -33,7 +33,8 @@ class PickedCheck(unittest.TestCase):
         self.client = TestClient(self.app, headers={'Authorization': 'Bearer test'})
         self.client.__enter__()
         self.source = base / 'source.wav'
-        sf.write(self.source, np.linspace(-.2, .2, 12 * 8000, dtype=np.float32), 8000, subtype='PCM_24')
+        samples = np.linspace(-.2, .2, 12 * 8000, dtype=np.float32)
+        sf.write(self.source, np.column_stack([samples, -samples]), 8000, subtype='PCM_24')
         self.other_source = base / 'other.wav'
         sf.write(self.other_source, np.zeros(12 * 8000, dtype=np.float32), 8000)
         with connect(self.root) as db:
@@ -224,11 +225,13 @@ class PickedCheck(unittest.TestCase):
             audio_name = 'audio/' + row['filename']
             with sf.SoundFile(io.BytesIO(archive.read(audio_name))) as sound:
                 self.assertEqual((sound.samplerate, sound.frames, sound.subtype), (8000, 60000, 'PCM_24'))
+                np.testing.assert_array_equal(sound.read(), sf.read(self.source, frames=60000)[0][:, 0])
             manifest = json.loads(archive.read('manifest.json'))
             self.assertEqual(manifest['schema'], 'echoroo_picked_sounds_v2')
             self.assertEqual(manifest['site'], {'name': 'Fuji', 'timezone': 'Asia/Tokyo',
                                                 'latitude': 35.12345, 'longitude': 138.98765})
             self.assertEqual(manifest['items'][0]['filename'], row['filename'])
+            self.assertEqual(manifest['items'][0]['channel_index'], 0)
             self.assertEqual(manifest['items'][0]['background'], ['Parus cinereus', 'Zosterops japonicus'])
             self.assertEqual([manifest['items'][0][key] for key in ('start_s', 'end_s', 'clip_start_s', 'clip_end_s')],
                              [0, 5, 0, 7.5])

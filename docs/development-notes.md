@@ -121,9 +121,10 @@ Do not run `uv venv` over an existing environment you want to keep.
 In the app, add a site (latitude/longitude and IANA timezone), choose a folder,
 review the import, then register it. The imported recording group gets a folder-based
 name by default and can be renamed later. This slice accepts
-mono WAV/FLAC/MP3 whose filenames contain the start time (`YYYYMMDD_HHMMSS`, `YYYYMMDDTHHMMSS`,
+WAV/FLAC/MP3 whose filenames contain the start time (`YYYYMMDD_HHMMSS`, `YYYYMMDDTHHMMSS`,
 `YYYY-MM-DD_HH-MM-SS` and similar; the last one in the name is used). It scans subfolders and
-skips registered paths, invalid dates, unsupported channels and unreadable files.
+skips registered paths, invalid dates and empty or unreadable files. Recordings use only
+channel 0 (left in stereo) for analysis, spectrograms, playback, search and clip exports.
 Choose a recording and run analysis; candidate interval buttons play and stop
 at that interval. Japanese/English is selectable and persisted.
 Large recording groups show 100 rows per page and can be filtered by the recording

@@ -272,6 +272,7 @@ def export(root, body):
                 sf.write(audio_folder / filename, samples, interval['sample_rate'], subtype=subtype)
                 metadata.append(_metadata(row, filename, site, zone))
                 manifest_items.append({'filename': filename, 'source_file': Path(row['path']).name,
+                    'source_channels': interval['source_channels'], 'channel_index': interval['channel_index'],
                     'start_s': row['start_s'], 'end_s': row['end_s'], **clip, 'recorded_at': row['recorded_at'],
                     'timezone': row['timezone'], 'species': row['species'],
                     'background': json.loads(row['background']), 'sound_type': row['sound_type'],

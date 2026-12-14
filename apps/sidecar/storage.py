@@ -375,8 +375,8 @@ def inspect_audio(path, zone):
         stat = path.stat()
     except (OSError, RuntimeError):
         raise CatalogError("unreadable_audio") from None
-    if info.channels != 1 or info.frames <= 0:
-        raise CatalogError("mono_required")
+    if info.channels < 1 or info.frames <= 0:
+        raise CatalogError("empty_audio")
     original, utc = recording_time(path, zone)
     return (str(path), original, zone, utc, info.duration, info.samplerate,
             stat.st_size, stat.st_mtime_ns)
