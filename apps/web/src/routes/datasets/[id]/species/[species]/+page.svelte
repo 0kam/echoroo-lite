@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import { page } from '$app/state';
-  import { api } from '$lib/api.svelte';
+  import { api,cached,fresh } from '$lib/api.svelte';
   import { app,t,datasetOf,siteOf } from '$lib/app.svelte';
   import { commonName } from '$lib/species';
   import { modelIntro,activity,speciesGroup,activityLine,checkName,checkText,defaultModel,fill,listenLabel,presenceText,rangeQuery,remainingSounds,windowSeconds,workload,type Check,type Overview,type SpeciesResult,type Validation } from '$lib/workflow';
@@ -21,34 +21,33 @@
   let request=0,about=$state<{in_quiz:boolean}|null>(null),detected=$state<Overview['species'][number]['models']|null>(null),recordedSeconds=$state(0);
   // Which deletion is waiting for confirmation: a check's model key, or 'search'.
   let confirming=$state(''),preview=$state<{marks:number;custom_models:number;checks:number}|null>(null);
-  // Each AI's payload for the current period, so switching chart tabs back and forth is instant.
-  const cache=new Map<string,Promise<SpeciesResult>>();
   function urlFor(engine:string,modelId:number){const query=new URLSearchParams({engine});
     if(result){query.set('start_date',result.start_date);query.set('end_date',result.end_date);}
     else for(const key of ['start_date','end_date']){const value=initial.get(key);if(value)query.set(key,value);}
     if(engine==='custom'&&modelId)query.set('model_id',String(modelId));
     return `/datasets/${id}/species/${speciesId}?${query}`;
   }
-  function fetchResult(url:string){let value=cache.get(url);
-    if(!value){value=api<SpeciesResult>(url);cache.set(url,value);value.catch(()=>{if(cache.get(url)===value)cache.delete(url);});}
-    return value;
-  }
+  function show(data:SpeciesResult){result=data;engine=data.report?.engine??engine;modelId=data.report?.model_id??0;liveUrl=urlFor(engine,modelId);
+    // Keep the open tab in the address so the browser's back button returns to it. Not `goto`: the layout rebuilds the page
+    // whenever the router's address changes, which closed the chart's <details> and lost the scroll position.
+    history.replaceState(history.state,'',`${resolve(`/datasets/${id}/species/${speciesId}`)}?${view}`);}
   // The current chart stays on screen while the next one loads, so the page keeps its height and scroll position.
-  async function load(){const version=++request;loading=true;error='';
-    try{const data=await fetchResult(urlFor(engine,modelId));if(version===request){result=data;engine=data.report?.engine??engine;modelId=data.report?.model_id??0;
-      liveUrl=urlFor(engine,modelId);cache.set(liveUrl,Promise.resolve(data));
-      // Keep the open tab in the address so the browser's back button returns to it. Not `goto`: the layout rebuilds the page
-      // whenever the router's address changes, which closed the chart's <details> and lost the scroll position.
-      history.replaceState(history.state,'',`${resolve(`/datasets/${id}/species/${speciesId}`)}?${view}`);
-      // Prepare the other AIs' charts in the background.
-      for(const item of data.checks)void fetchResult(urlFor(item.engine,item.model_id??0));}}
+  // A chart seen before (this visit or an earlier one) shows at once and is always replaced by the fresh one; other AIs' charts load only when their tab is opened.
+  // `stale` false (after a delete): the copy seen before is wrong, so only the fresh one is shown.
+  async function load(stale=true){const version=++request,url=urlFor(engine,modelId),seen=stale?cached<SpeciesResult>(url):undefined;loading=true;error='';
+    if(seen)show(seen);
+    try{const data=await fresh<SpeciesResult>(url);if(version===request)show(data);}
     catch(e){if(version===request)error=e instanceof Error?e.message:'unknown_error';}
     finally{if(version===request)loading=false;}
   }
   onMount(()=>{void load();api<{in_quiz:boolean}>(`/species/${speciesId}/examples?dataset_id=${id}`).then(value=>about=value).catch(()=>{});
     // Detection counts per AI choose the AI to check (B3); the site overview has them and is usually cached.
-    const dates=new URLSearchParams([...initial].filter(([key])=>key.endsWith('_date')));
-    api<Overview>(`/datasets/${id}/overview?${dates}`).then(value=>{recordedSeconds=value.recorded_seconds;detected=value.species.find(row=>row.species.id===speciesId)?.models??[];}).catch(()=>{});});
+    // The site page's own copy is used at once (also one fetched without dates, when it covers the same period), then refreshed.
+    const dates=new URLSearchParams([...initial].filter(([key])=>key.endsWith('_date'))),path=`/datasets/${id}/overview?${dates}`;
+    const counts=(value:Overview)=>{recordedSeconds=value.recorded_seconds;detected=value.species.find(row=>row.species.id===speciesId)?.models??[];};
+    const seen=cached<Overview>(path)??[cached<Overview>(`/datasets/${id}/overview`)].find(value=>value?.start_date===dates.get('start_date')&&value?.end_date===dates.get('end_date'));
+    if(seen)counts(seen);
+    fresh<Overview>(path).then(counts).catch(()=>{});});
   const range=$derived(result?rangeQuery(result.start_date,result.end_date):new URLSearchParams([...initial].filter(([key])=>key.endsWith('_date'))).toString());
   // The current view (period and chart tab), so pages opened from here can return to it.
   const view=$derived(`${range}&engine=${engine}${engine==='custom'&&modelId?`&model_id=${modelId}`:''}`);
@@ -97,10 +96,10 @@
       start_date:result.start_date,end_date:result.end_date,model:item.engine,model_id:item.model_id});
     await goto(resolve(`/datasets/${id}/validation/${validation.id}`));
   },{toast:true});
-  const removeCheck=createTask(async(item:Check)=>{await api(`/validations/${item.validation!.id}/delete`,{});confirming='';cache.clear();await load();},{toast:true});
+  const removeCheck=createTask(async(item:Check)=>{await api(`/validations/${item.validation!.id}/delete`,{});confirming='';await load(false);},{toast:true});
   const askSearchDelete=createTask(async()=>{preview=await api(`/search-runs/${result!.search!.id}/delete-preview`);confirming='search';},{toast:true});
-  const removeMiss=createTask(async()=>{await api('/presence/misses/delete',{dataset_id:id,species_id:speciesId});confirming='';cache.clear();await load();},{toast:true});
-  const removeSearch=createTask(async()=>{await api(`/search-runs/${result!.search!.id}/delete`,{});confirming='';preview=null;cache.clear();engine='auto';modelId=0;await load();},{toast:true});
+  const removeMiss=createTask(async()=>{await api('/presence/misses/delete',{dataset_id:id,species_id:speciesId});confirming='';await load(false);},{toast:true});
+  const removeSearch=createTask(async()=>{await api(`/search-runs/${result!.search!.id}/delete`,{});confirming='';preview=null;engine='auto';modelId=0;await load(false);},{toast:true});
   // Sounds a person confirmed, in recording order; times are the site's, not the PC's.
   const heard=$derived(result?[...result.presence.evidence].sort((a,b)=>Date.parse(a.local_time)-Date.parse(b.local_time)):[]);
   // Where each confirmed sound was answered, as one line.

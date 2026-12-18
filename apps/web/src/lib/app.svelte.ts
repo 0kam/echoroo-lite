@@ -31,6 +31,10 @@ export const app = $state({
   datasetId: null as number | null,
   /** Bumps whenever the recordings of a dataset may have changed. */
   recordingsVersion: 0,
+  /** The one long task running from a page (folder check, adding recordings, search, species AI, report), with a link back to that page. */
+  operation: null as { label: string; href: string } | null,
+  /** Files checked so far by a running folder check, from GET /catalog. */
+  scan: null as { done: number; total: number } | null,
 });
 
 export function t(key: string): string {
@@ -44,6 +48,15 @@ export const siteOf = (dataset: Dataset | null) => app.sites.find(s => s.id === 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const fillText = (key: string, values: Record<string, number>) =>
   Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value.toLocaleString(app.locale)), t(key));
+/** Runs `work` as `app.operation`, linked to the page it was started from. */
+export async function operate<T>(label: string, work: () => Promise<T>) {
+  app.operation = { label, href: location.hash }; app.scan = null;
+  const mine = app.operation;
+  // A newer operation (a folder chosen again) may have replaced this one before it ends.
+  try { return await work(); } finally { if (app.operation === mine) app.operation = null; }
+}
+/** "3,400 of 12,000 files checked" while a folder check runs, else empty. */
+export const scanText = () => app.scan?.total ? fillText('uScanCount', app.scan) : '';
 /** Plain length such as "48 min" or "1 h 30 min"; never the ambiguous "48:00". */
 export function duration(seconds: number) {
   if (seconds < 59.5) return fillText('durationS', { s: Math.round(seconds) });
@@ -85,8 +98,8 @@ export function restorePreferences() {
 }
 
 export async function refreshCatalog() {
-  const data = await api<{ sites: Site[]; datasets: Dataset[]; jobs: Job[] }>('/catalog');
-  app.sites = data.sites; app.datasets = data.datasets; app.jobs = data.jobs;
+  const data = await api<{ sites: Site[]; datasets: Dataset[]; jobs: Job[]; scan?: { done: number; total: number } | null }>('/catalog');
+  app.sites = data.sites; app.datasets = data.datasets; app.jobs = data.jobs; app.scan = data.scan ?? null;
   if (app.datasetId !== null && !data.datasets.some(d => d.id === app.datasetId)) rememberDataset(null);
 }
 

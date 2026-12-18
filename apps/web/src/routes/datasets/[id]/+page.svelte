@@ -3,7 +3,7 @@
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import { goto } from '$app/navigation';
-  import { api } from '$lib/api.svelte';
+  import { api,cached,fresh } from '$lib/api.svelte';
   import { app,t,activeJob,datasetOf,dayRange,duration,refreshCatalog,siteOf } from '$lib/app.svelte';
   import { commonName } from '$lib/species';
   import { activity,activityLine,analysisSeconds,checkName,fewBelow,fill,modelIntro,presenceText,rangeQuery,remainingSounds,roughTime,speciesGroup,workload,type Overview } from '$lib/workflow';
@@ -20,12 +20,15 @@
   const progress=$derived(siteJobs.filter(j=>j.status==='running').map(j=>`${j.id}:${j.done}`).join(','));
   let result=$state<Overview|null>(null),first=$state(''),last=$state(''),loading=$state(true),error=$state('');
   let request=0,inFlight=false,started=0,took=0;
-  // `quiet`: refresh behind the current result without the loading line.
+  const show=(data:Overview)=>{result=data;first=data.start_date;last=data.end_date;};
+  // `quiet`: refresh behind the current result without the loading line. The result last seen here is shown at once and refreshed quietly.
   async function load(quiet=false) {
     const query=new URL(page.url.hash.slice(1)||page.url.pathname+page.url.search,page.url).searchParams,from=query.get('start_date')??'',to=query.get('end_date')??'';
+    const path=`/datasets/${id}/overview${from&&to?`?${rangeQuery(from,to)}`:''}`,seen=result?null:cached<Overview>(path);
+    if(seen){show(seen);quiet=true;}
     const version=++request;if(!quiet)loading=true;error='';inFlight=true;started=performance.now();
-    try {const data=await api<Overview>(`/datasets/${id}/overview${from&&to?`?${rangeQuery(from,to)}`:''}`);
-      if(version===request){result=data;first=data.start_date;last=data.end_date;}}
+    try {const data=await fresh<Overview>(path);
+      if(version===request)show(data);}
     catch(e){if(version===request)error=e instanceof Error?e.message:'unknown_error';}
     finally{if(version===request){loading=false;inFlight=false;took=performance.now()-started;}}
   }
@@ -39,10 +42,12 @@
   let rollups=$state<RollupSummary|null>(null);
   let heardTotal=$state(0);
   $effect(()=>{const current=id;heardTotal=0;api<{total:number}>(`/datasets/${current}/heard/records?limit=1`).then(value=>{if(current===id)heardTotal=value.total;},()=>{});});
-  $effect(()=>{const current=id,scope=result?rangeQuery(result.start_date,result.end_date):'',revision=result?.analysed_recordings;void revision;if(!scope)return;
+  // Values, not `result` itself, which every refresh replaces.
+  const scope=$derived(result?rangeQuery(result.start_date,result.end_date):''),revision=$derived(result?.analysed_recordings);
+  $effect(()=>{const current=id,period=scope;void revision;if(!period)return;untrack(()=>rollups??=cached<RollupSummary>(`/datasets/${current}/rollups?${period}`)??null);
     // While roll-ups are still being found behind the page (a site analysed by an earlier version), the list is asked for again.
     let timer:ReturnType<typeof setTimeout>|undefined,gone=false;
-    const load=()=>api<RollupSummary>(`/datasets/${current}/rollups?${scope}`).then(value=>{if(gone||current!==id)return;rollups=value;if(value.pending)timer=setTimeout(load,5000);},()=>{});
+    const load=()=>fresh<RollupSummary>(`/datasets/${current}/rollups?${period}`).then(value=>{if(gone||current!==id)return;rollups=value;if(value.pending)timer=setTimeout(load,5000);},()=>{});
     void load();return()=>{gone=true;clearTimeout(timer);};});
   const rollupTotal=$derived(rollups?.families.reduce((sum,row)=>sum+row.sounds,0)??0);
   const listSep=$derived(app.locale==='ja'?'・':', ');

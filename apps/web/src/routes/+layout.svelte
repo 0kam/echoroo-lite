@@ -70,7 +70,12 @@
       <a href={resolve('/settings')} class:current={current('/settings')}>{t('navSettings')}</a>
     </nav>
     <span class="spacer"></span>
-    <span aria-live="polite">{#if job}
+    <!-- One chip: a task started from a page wins over an analysis job, and links back to that page. -->
+    <span aria-live="polite">{#if app.operation}
+      <a class="jobchip" href={app.operation.href}><span class="dot-pulse"></span>{t(app.operation.label)}
+        <!-- The count changes every 2 s: shown, but not read out again and again by this live region. -->
+        {#if app.scan?.total}<span aria-hidden="true">{app.scan.done.toLocaleString(app.locale)} / {app.scan.total.toLocaleString(app.locale)}</span>{/if}</a>
+    {:else if job}
       {@const target = datasetOf(job.dataset_id)}
       {@const explore = job.stage.startsWith('explore_')}
       <a class="jobchip" href={explore ? resolve(`/datasets/${job.dataset_id}/explore`) : resolve('/datasets')}><span class="dot-pulse"></span>{fill('jobLine', { status: t(explore ? 'eMaking' : 'analysisInProgress'), progress: siteOf(target)?.name ?? '' })}</a>

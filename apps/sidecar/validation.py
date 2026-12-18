@@ -1,6 +1,7 @@
 """One-stage, stratified checks of a species detector on native model windows."""
 import json
 import secrets
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -12,7 +13,7 @@ from labels import FROM_ANSWER, LATEST, TO_ANSWER, put, remove
 from models import default_threshold
 from reports import analysis_metadata, classification_batches, classification_species_windows, strip_multiplier, window_in_scope
 from species import names_for
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_source, connect, forget_answers
 
 # v2 asks the two top bins first and stops there when none is heard; v1 sessions keep asking every sound.
 METHOD = 'detection_top_bin_v2'
@@ -224,11 +225,22 @@ def extension_needed(result):
     return any(row['population'] > row['heard'] + row['not_heard'] + row['unknown'] for row in result['answers_per_bin'])
 
 
-def model_windows(root, ctx, species_id, engine, model_id=None):
+def model_windows(root, ctx, species_id, engine, model_id=None, top=None):
+    """In-scope windows; with `top`, only the first `top` of them by descending score (stable, as `sorted`)."""
     from models import require_selected
     if engine != 'custom':
         require_selected(root, engine)
     zone = ZoneInfo(ctx['site']['timezone'])
+
+    def inside(record, start, end):
+        # With `top` the period is checked afterwards, from the best score down, until `top` windows are in it.
+        return top is not None or window_in_scope(record, start, end, zone, ctx['start_date'], ctx['end_date'])
+
+    def best(windows, records):
+        if top is None: return windows
+        windows = sorted(windows, key=lambda w: -w['score'])
+        return list(islice((w for w in windows if window_in_scope(records[w['recording_id']], w['start_s'], w['end_s'], zone,
+                                                                  ctx['start_date'], ctx['end_date'])), top))
     if engine == 'custom':
         from custom_models import get_model, score_windows
         model = get_model(root, model_id)
@@ -239,8 +251,8 @@ def model_windows(root, ctx, species_id, engine, model_id=None):
         with connect(root) as db:
             records = {r['id']: dict(r) for r in db.execute('SELECT * FROM site_recordings WHERE scope_id=?', (ctx['dataset']['id'],))}
         windows = [dict(w) for w in score_windows(root, model_id) if w['recording_id'] in records and
-                   window_in_scope(records[w['recording_id']], w['start_s'], w['end_s'], zone, ctx['start_date'], ctx['end_date'])]
-        return windows, {'custom': model['artifact_sha256']}, model['analysis_ids']
+                   inside(records[w['recording_id']], w['start_s'], w['end_s'])]
+        return best(windows, records), {'custom': model['artifact_sha256']}, model['analysis_ids']
     with connect(root) as db:
         taxon = db.execute('SELECT * FROM species WHERE id=?', (species_id,)).fetchone()
         if taxon is None: raise CatalogError('not_found')
@@ -263,9 +275,9 @@ def model_windows(root, ctx, species_id, engine, model_id=None):
             for rid, start, score in zip(recording_ids, starts, scores):
                 end = float(start) + width
                 record = records[int(rid)]
-                if window_in_scope(record, float(start), end, zone, ctx['start_date'], ctx['end_date']):
+                if inside(record, float(start), end):
                     windows.append({'recording_id': int(rid), 'start_s': float(start), 'end_s': end, 'score': float(score)})
-            return windows, models, analyses
+            return best(windows, records), models, analyses
         for row, allowed, arrays in classification_batches(root, db, rows, records, False, True):
             if allowed is None: continue
             labels, starts, scores, _ = arrays
@@ -276,10 +288,10 @@ def model_windows(root, ctx, species_id, engine, model_id=None):
             analyses.append(row['id'])
             for i, start in enumerate(starts):
                 end = float(start) + width
-                if window_in_scope(row, float(start), end, zone, ctx['start_date'], ctx['end_date']):
+                if inside(row, float(start), end):
                     windows.append({'recording_id': row['recording_id'], 'start_s': float(start), 'end_s': end,
                                     'score': float(scores[i, matches[0]])})
-    return windows, models, analyses
+    return best(windows, records), models, analyses
 
 
 def session_rows(db, site_id, species_id=None, model=None):
@@ -475,7 +487,7 @@ def extend(root, sid):
         snap.update(stage='extension', extended=True, can_extend=False, results={}, thresholds={})
         _finish(root, db, sid, snap)
         db.execute('UPDATE validation_sessions SET snapshot=? WHERE id=?', (json.dumps(snap, allow_nan=False), sid))
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return view_session(root, sid)
 
 
@@ -493,7 +505,7 @@ def delete_sessions(db, ids):
                 WHERE v.species_id=? AND i.recording_id=? AND i.start_s=? AND i.end_s=?''',
                 (species_id, recording_id, start_s, end_s)).fetchone():
             remove(db, species_id, recording_id, start_s, end_s, 'validation')
-    db.execute('DELETE FROM workflow_cache')
+    forget_answers(db)
     _delete_population_files(db, ids)
 
 

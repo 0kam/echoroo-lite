@@ -18,23 +18,18 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 
-from models import feature_spec, main_engine, main_identity
+from models import feature_spec, file_sha256, main_engine, main_identity
 from reports import analysis_metadata, calendar_cells, effort, finalize_cells, window_in_scope, window_key
 from labels import FROM_ANSWER, TO_ANSWER, complete, corrected, current, no_bird, on_pieces, put, ref, remove
 from species import names_for
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_source, connect, forget_answers
 
 MIN_CLASS_EXAMPLES = 3
 MIN_EXAMPLES = 20  # answers in all before an AI can be made (owner decision 2026-11-12)
 L2 = 1.0
 
 
-def _digest(path):
-    value = hashlib.sha256()
-    with open(path, 'rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            value.update(chunk)
-    return value.hexdigest()
+_digest = file_sha256  # cached by path, size and modification time
 
 
 def _normalise(matrix):
@@ -155,10 +150,12 @@ ORIGINS = {'training': 'label', 'validation': 'check', 'no_bird': 'no_bird'}  # 
 
 
 def _pieces(db, ctx):
-    """The 5-second pieces of the site's main analysis: {recording id: sorted (start, end, segment id)}."""
+    """The 5-second pieces of the site's main analysis: {recording id: sorted (start, end, segment id)}. Only
+    recordings with a label: `labels.on_pieces` looks up nothing else."""
     pieces = {}
     for row in db.execute('''SELECT s.id,a.recording_id,s.start_s,s.end_s FROM segments s JOIN analyses a ON a.id=s.analysis_id
             WHERE s.analysis_id IN (SELECT value FROM json_each(?)) AND ABS(s.end_s-s.start_s-5)<0.000001
+            AND a.recording_id IN (SELECT recording_id FROM labels)
             ORDER BY a.recording_id,s.start_s''', (json.dumps([r['id'] for r in _main_analyses(db, ctx)]),)):
         pieces.setdefault(row['recording_id'], []).append((row['start_s'], row['end_s'], row['id']))
     return pieces
@@ -498,7 +495,7 @@ def set_label(root, dataset_id, species_id, segment_id, label):
             put(db, species_id, *piece, FROM_ANSWER[label], 'training')
             # ponytail: an answer taken back leaves its recording a test recording; drop it there if empty test recordings ever matter.
             test_sounds.add(db, db.execute('SELECT site_id FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0], species_id, piece[0])
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return {'segment_id': segment_id, 'label': label}
 
 
@@ -630,7 +627,7 @@ def create(root, ctx, species_id, cancel=None):
                 created_at=CURRENT_TIMESTAMP WHERE id=?''', (ctx['dataset']['id'], run_id, json.dumps(snapshot, allow_nan=False),
                 str(final / 'model.npz'), artifact, str(final / 'scores.npz'), scores, model_id))
             sharing.choose(db, ctx['site']['id'], species_id, model_id)
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         if swapped:

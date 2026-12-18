@@ -2,6 +2,7 @@
 import json
 import re
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -382,7 +383,10 @@ def inspect_audio(path, zone):
             stat.st_size, stat.st_mtime_ns)
 
 
-def preview_folder(root, folder, zone, cancel=None):
+def preview_folder(root, folder, zone, cancel=None, progress=None, kept=None):
+    """The folder's audio files as recording rows, and those skipped. `progress(done, total)` follows the files;
+    `kept` ({path: row} of an earlier look at this folder in this zone) is reused for files whose size and
+    modification time are unchanged."""
     folder = Path(folder).expanduser().resolve()
     if not folder.is_dir():
         raise CatalogError("folder_missing")
@@ -392,17 +396,29 @@ def preview_folder(root, folder, zone, cancel=None):
         raise CatalogError("invalid_timezone") from None
     with connect(root) as db:
         known = {r[0] for r in db.execute("SELECT path FROM recordings")}
-    records, skipped = [], []
+    records, skipped, paths = [], [], []
     for path in sorted(folder.rglob("*")):
         if cancel and cancel.is_set():
             raise CatalogError('cancelled')
-        if path.suffix.lower() not in {".wav", ".flac", ".mp3"} or not path.is_file():
-            continue
+        if path.suffix.lower() in {".wav", ".flac", ".mp3"} and path.is_file():
+            paths.append(path)
+    for done, path in enumerate(paths):
+        if cancel and cancel.is_set():
+            raise CatalogError('cancelled')
+        if progress:
+            progress(done, len(paths))
         path = path.resolve()
         try:
             if str(path) in known:
                 raise CatalogError("duplicate")
-            records.append(inspect_audio(path, zone))
+            row = kept.get(str(path)) if kept else None
+            if row is not None:
+                try:
+                    stat = path.stat()
+                    row = row if (stat.st_size, stat.st_mtime_ns) == row[6:8] else None
+                except OSError:
+                    row = None
+            records.append(row or inspect_audio(path, zone))
             known.add(str(path))
         except CatalogError as error:
             skipped.append({"path": str(path), "code": str(error)})
@@ -418,3 +434,28 @@ def checked_source(row):
     if (stat.st_size, stat.st_mtime_ns) != (row["size"], row["mtime_ns"]):
         raise CatalogError("source_changed")
     return path
+
+
+# Read pages repeat a file check only when result_revision changed or this many seconds passed; failures are never kept.
+FILE_CHECK_S = 30
+_file_checks = {}
+
+
+def checked_recently(key, revision):
+    """What the last successful file check under `key` found, while it still holds; else None, and the check
+    that follows must succeed to be kept."""
+    seen = _file_checks.pop(key, None)
+    if seen and seen[1] == revision and time.monotonic() - seen[0] < FILE_CHECK_S:
+        _file_checks[key] = seen
+        return seen[2]
+
+
+def remember_check(key, revision, started, found=True):
+    _file_checks[key] = (started, revision, found)
+
+
+def forget_answers(db):
+    """After an answer, search or species-AI write: keep only cached results built from recordings, analyses and
+    species names alone (their keys carry what they read), drop the rest (`results_workflow.cached` keys)."""
+    db.execute("""DELETE FROM workflow_cache WHERE NOT (cache_key GLOB 'detection-site-*' OR cache_key GLOB 'presence-top-*'
+        OR cache_key GLOB 'options-*' OR cache_key GLOB 'fingerprint-*')""")

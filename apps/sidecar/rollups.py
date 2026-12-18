@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import labels
 from models import selected_engines
 from species import canonical_scientific_name, japan_names, names_for
-from storage import CatalogError, connect
+from storage import CatalogError, connect, forget_answers
 from taxa import family_of
 
 SCHEMA = '''
@@ -46,20 +46,23 @@ def scan(root, dataset_id, budget=None):
     (the site moved, another range model, or roll-ups of an earlier version). Answers given are labels and stay.
     With `budget` (seconds) it stops when that is used up. Returns how many analyses are still to do."""
     from predictions import dense_rollups
-    from region import usual_at
+    from region import model_key, usual_at
+    key = model_key(root)
     with connect(root) as db:
         site = db.execute('SELECT s.* FROM sites s JOIN datasets d ON d.site_id=s.id WHERE d.id=?', (dataset_id,)).fetchone()
-        rows = [dict(r) for r in db.execute(f'''SELECT a.*,r.seconds,r.recorded_at,s.basis FROM analyses a
+        rows = [dict(r) for r in db.execute(f'''SELECT a.id,a.engine,a.scores_path,r.seconds,r.recorded_at,s.basis FROM analyses a
             JOIN site_recordings r ON r.id=a.recording_id LEFT JOIN rollup_scans s ON s.analysis_id=a.id
             WHERE r.scope_id=? AND {LATEST}''', (dataset_id,))]
-    # The range model's answer is kept per (site, week) while the app runs, so this is cheap for every recording.
-    todo = [(row, *usual_at(root, site, row)) for row in rows]
-    todo = [item for item in todo if item[0]['basis'] != item[2]]
+        # The range model's answer is kept per (site, week) while the app runs, so this is cheap for every recording.
+        todo = [(row, *usual_at(root, site, row, key)) for row in rows]
+        todo = [item for item in todo if item[0]['basis'] != item[2]]
+        metadata = dict(db.execute('SELECT id,metadata FROM analyses WHERE id IN (SELECT value FROM json_each(?))',
+                                   (json.dumps([row['id'] for row, _, _ in todo]),)).fetchall())
     until = None if budget is None else time.monotonic() + budget
     for done, (row, usual, basis) in enumerate(todo):
         if until is not None and time.monotonic() >= until:
             return len(todo) - done
-        meta = json.loads(row['metadata'])
+        meta = json.loads(metadata[row['id']])
         found = []
         if row['engine'] == 'perch' or meta.get('all_classes'):
             try:
@@ -255,7 +258,7 @@ def answer(root, body):
             from validation import refresh
             for heard in labels.put_no_bird(db, body.recording_id, body.start_s, body.end_s, 'rollup_fix', note):
                 refresh(root, db, heard, body.recording_id, body.start_s, body.end_s)
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
         elif body.kind is not None:
             verdict = {'species': 'present', 'family': 'present', 'unknown': 'unknown'}[body.kind]
             labels.put(db, taxon, body.recording_id, body.start_s, body.end_s, verdict, 'rollup_fix', note)

@@ -10,7 +10,9 @@
   // Counted again whenever a job starts or ends, so a finished analysis changes the main button.
   let states=$state<State[]>([]);
   const jobSignature=$derived(app.jobs.map(j=>`${j.id}:${j.status}`).join(','));
-  $effect(()=>{void jobSignature;void app.datasets.length;api<State[]>('/sites/states').then(list=>states=list,()=>{});});
+  // A count, not app.datasets itself: the catalogue poll replaces that array every 2 s.
+  const datasetCount=$derived(app.datasets.length);
+  $effect(()=>{void jobSignature;void datasetCount;api<State[]>('/sites/states').then(list=>states=list,()=>{});});
   const job=$derived(activeJob());
   const analyze=createTask(async(dataset:number)=>{await api('/jobs',{dataset_id:dataset,recording_id:null});await refreshCatalog();await goto(resolve(`/datasets/${dataset}`));},{toast:true});
 </script>

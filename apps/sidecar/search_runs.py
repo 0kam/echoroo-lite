@@ -11,7 +11,7 @@ from pathlib import Path
 from audio import source
 from search import search_context, query_embeddings
 from species import names_for
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_source, connect, forget_answers
 
 
 def site_run(db, site_id, species_id):
@@ -97,7 +97,7 @@ def create_run(root, models, body, cancel=None):
             db.execute("UPDATE custom_models SET run_id=?,snapshot=json_set(snapshot,'$.run_id',?) WHERE run_id=?", (run_id, run_id, old['id']))
             db.execute('DELETE FROM search_hits WHERE run_id=?', (old['id'],))
             db.execute('DELETE FROM search_runs WHERE id=?', (old['id'],))
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
     return get_run(root, run_id)
 
 
@@ -176,5 +176,5 @@ def delete_run(root, run_id):
         db.execute('''DELETE FROM presence_misses WHERE source='search' AND species_id=?
             AND dataset_id IN (SELECT id FROM datasets WHERE site_id=?)''', (run['species_id'], run['site_id']))
         db.execute('DELETE FROM search_runs WHERE id=?', (run_id,))
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return plan

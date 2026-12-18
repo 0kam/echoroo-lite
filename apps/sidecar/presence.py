@@ -77,8 +77,7 @@ def candidates(root, dataset_id, species_id, source, first=None, last=None):
             threshold = listen_from(quality.get((species_id, model['engine'])), model)
             windows = cached(root, ['presence-top-v1', ctx['fingerprint'], ctx['start_date'], ctx['end_date'],
                                     species_id, model['engine'], model['model_sha256']],
-                             lambda model=model: sorted(model_windows(root, ctx, species_id, model['engine'])[0],
-                                                        key=lambda w: -w['score'])[:LIST_SIZE])
+                             lambda model=model: model_windows(root, ctx, species_id, model['engine'], top=LIST_SIZE)[0])
             lists.append((model['engine'], [w for w in windows if w['score'] >= threshold]))
         for model in list_models(root, ctx, species_id):
             if model['applicable']:
@@ -86,8 +85,7 @@ def candidates(root, dataset_id, species_id, source, first=None, last=None):
                                         {'engine': 'custom', 'model_sha256': model['artifact_sha256']})
                 windows = cached(root, ['presence-top-v1', ctx['fingerprint'], ctx['start_date'], ctx['end_date'],
                                         species_id, 'custom', model['id'], model['artifact_sha256']],
-                                 lambda model=model: sorted(model_windows(root, ctx, species_id, 'custom', model['id'])[0],
-                                                            key=lambda w: -w['score'])[:LIST_SIZE])
+                                 lambda model=model: model_windows(root, ctx, species_id, 'custom', model['id'], LIST_SIZE)[0])
                 lists.append(('custom', [w for w in windows if w['score'] >= threshold]))
         # Interleave each model's ranking so no single AI decides which sounds come first.
         for rank in range(LIST_SIZE):

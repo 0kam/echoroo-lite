@@ -64,6 +64,10 @@ class ReportCheck(unittest.TestCase):
                 self.assertEqual(cells['2024-08-09', 10]['status'], 'no_recording')
                 self.assertEqual(sum(c['recorded_seconds'] for c in cells.values()), 47)
                 self.assertEqual(sum(c['effective_seconds'] for c in cells.values()), 30)
+                # A recording across midnight: each window counts on the local day it lies in.
+                halves = [client.post('/reports/detection', json={**body, **dates}).json() for dates in
+                          ({'end_date': '2024-08-08'}, {'start_date': '2024-08-09'})]
+                self.assertEqual([[s['eligible_windows'] for s in half['summaries'] if s['species']['id'] == taxon['id']] for half in halves], [[5], [5]])
                 perch = client.post('/reports/detection', json={**body, 'engine': 'perch', 'model_sha256': 'perch'}).json()
                 self.assertEqual(len(perch['summaries']), 2)
                 self.assertEqual(perch['summaries'][0]['eligible_windows'], 6)

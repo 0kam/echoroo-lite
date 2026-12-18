@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import soundfile as sf
 
 import labels
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_source, connect, forget_answers
 
 
 XC_FIELDS = (
@@ -185,7 +185,7 @@ def delete(root, dataset_id, recording_id, start_s, end_s):
         if cursor.rowcount:
             for taxon in labels.take_back(db, *sound, 'sound_map', marks=True):
                 refresh(root, db, taxon, *sound)
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
     return {'deleted': cursor.rowcount > 0}
 
 

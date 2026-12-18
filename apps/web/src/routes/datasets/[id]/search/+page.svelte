@@ -6,7 +6,7 @@
   import { isTauri } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import { api } from '$lib/api.svelte';
-  import { app,t,activeJob,datasetOf,dayRange,fileName,siteOf } from '$lib/app.svelte';
+  import { app,t,activeJob,datasetOf,dayRange,fileName,operate,siteOf } from '$lib/app.svelte';
   import { commonName,type Species } from '$lib/species';
   import { appHref,fill,focusMissing,missingText,pageQuery,rangeQuery,returnPath,withQuery } from '$lib/workflow';
   import HeardBox from '$lib/HeardBox.svelte';
@@ -70,8 +70,9 @@
     chooseReference(await api<Reference>('/references',{path:referencePath}));xc=false;
   },{toast:true});
   const search=createTask(async()=>{addClip();if(!species||!clips.length)return;
-    await api('/search-runs',{dataset_id:id,species_id:species.id,start_date:first||null,end_date:last||null,replace:!!keptHere,
-      clips:clips.map(c=>({source_kind:c.source.kind,source_id:c.source.id,start_s:c.start_s,end_s:c.end_s}))});
+    const body={dataset_id:id,species_id:species.id,start_date:first||null,end_date:last||null,replace:!!keptHere,
+      clips:clips.map(c=>({source_kind:c.source.kind,source_id:c.source.id,start_s:c.start_s,end_s:c.end_s}))};
+    await operate('opSearch',()=>api('/search-runs',body));
     if(!alive)return;
     const found=species;
     // The species-AI page says the examples were added and shows the next sounds.
@@ -133,8 +134,8 @@
     </section>
     <section class="panel step-card"><h2>{t('sSearchStepRun')}</h2><p class="muted">{#if first&&last}{dayRange(first,last)} · {/if} {t('wAutoSaved')}</p>
       {#if search.pending}<p class="muted" role="status">{t('searchingAudioStatus')}</p>{/if}
-      <Button variant={source?'default':'primary'} pending={search.pending} disabled={!!activeJob()} aria-describedby="search-reason" onclick={()=>missing?showMissing():search.run()}>{search.pending?t('searchingAudio'):t('wSearchAction')}</Button>
-      {#if !search.pending}<p class={triedClip&&missing?'field-error':'muted'} id="search-reason">{missing||(activeJob()?t('management_busy'):'')}</p>{/if}
+      <Button variant={source?'default':'primary'} pending={search.pending} disabled={!!activeJob()||!!app.operation} aria-describedby="search-reason" onclick={()=>missing?showMissing():search.run()}>{search.pending?t('searchingAudio'):t('wSearchAction')}</Button>
+      {#if !search.pending}<p class={triedClip&&missing?'field-error':'muted'} id="search-reason">{missing||(activeJob()||app.operation?t('management_busy'):'')}</p>{/if}
       {#if search.pending}<Button pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>{/if}
       {#if search.error}<p class="error" role="alert">{t(search.error)}{#if search.error==='search_exists'} · <a href={`${resolve(`/datasets/${id}/species/${species.id}`)}${first&&last?`?${rangeQuery(first,last)}`:''}`}>{t('wOpenSpecies')}</a>{/if}</p>{/if}</section>
   {/if}

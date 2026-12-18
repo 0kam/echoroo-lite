@@ -4,8 +4,8 @@
   import { page } from '$app/state';
   import { isTauri } from '@tauri-apps/api/core';
   import { chooseDirectory } from '$lib/files';
-  import { api } from '$lib/api.svelte';
-  import { app,t,datasetOf,dayRange,duration,siteOf } from '$lib/app.svelte';
+  import { api,cached,fresh } from '$lib/api.svelte';
+  import { app,t,datasetOf,dayRange,duration,operate,siteOf } from '$lib/app.svelte';
   import { commonName,type Species } from '$lib/species';
   import { activityLine,fill,focusMissing,missingText,presenceText,rangeQuery,type Overview } from '$lib/workflow';
   import Button from '$lib/ui/Button.svelte';
@@ -23,22 +23,29 @@
   let restored=$state(false);
   $effect(()=>{if(restored)sessionStorage.setItem(draftKey,JSON.stringify({selected,folder}));});
   const back=$derived(`${resolve(`/datasets/${id}`)}?${overview?rangeQuery(overview.start_date,overview.end_date):query}`);
-  onMount(()=>{void(async()=>{try{
-    const [data,saved,snapshots]=await Promise.all([api<Overview>(`/datasets/${id}/overview?${query}`),api<Export[]>(`/datasets/${id}/exports`),api<Snapshot[]>(`/reports?dataset_id=${id}`)]);
+  // The page as last seen is shown at once and replaced when the fresh one arrives. Choosing and creating wait for the fresh one
+  // (`live`): the export is checked against the results it was chosen from, and the default choice follows the latest answers.
+  const paths=[`/datasets/${id}/overview?${query}`,`/datasets/${id}/exports`,`/reports?dataset_id=${id}`];
+  let live=$state(false);
+  type Loaded=[Overview,Export[],Snapshot[]];
+  function show([data,saved,snapshots]:Loaded){
     // A3: species a person listened to (confirmed, or recorded as "could not confirm") are included; AI-only candidates only when chosen.
     overview=data;history=saved;selected=data.species.filter(row=>row.presence.status!=='unchecked').map(row=>row.species.id);
     // Snapshots saved by an export are opened from that export; list only the ones saved on their own by earlier versions.
     const exported=new Set(saved.flatMap(item=>item.results?.map(result=>result.report_id)??[]));earlier=snapshots.filter(item=>!exported.has(item.id));
-    try{const draft=JSON.parse(sessionStorage.getItem(draftKey)||'null');if(draft){selected=draft.selected.filter((id:string)=>data.species.some(row=>row.species.id===id));folder=draft.folder;}}catch{}
-    restored=true;
-    if(toSaved){await tick();requestAnimationFrame(()=>document.getElementById('saved-reports')?.scrollIntoView({block:'start'}));}
-  }catch(e){error=e instanceof Error?e.message:'unknown_error';}})();});
+  }
+  onMount(()=>{const seen=paths.map(cached);if(seen.every(Boolean))show(seen as Loaded);
+    void(async()=>{try{const data=await Promise.all(paths.map(fresh)) as Loaded;show(data);
+      try{const draft=JSON.parse(sessionStorage.getItem(draftKey)||'null');if(draft){selected=draft.selected.filter((id:string)=>data[0].species.some(row=>row.species.id===id));folder=draft.folder;}}catch{}
+      restored=true;live=true;
+      if(toSaved){await tick();requestAnimationFrame(()=>document.getElementById('saved-reports')?.scrollIntoView({block:'start'}));}
+    }catch(e){error=e instanceof Error?e.message:'unknown_error';}})();});
   const exportFiles=createTask(async()=>{
     if(!overview)return;
     if(isTauri()){const path=await chooseDirectory();if(!path)return;folder=path;}
     output=null;
-    output=await api<Export>('/workflow-exports',{dataset_id:id,start_date:overview.start_date,end_date:overview.end_date,
-      revision:overview.revision,species_ids:selected,folder,locale:app.locale});
+    const body={dataset_id:id,start_date:overview.start_date,end_date:overview.end_date,revision:overview.revision,species_ids:selected,folder,locale:app.locale};
+    output=await operate('opReport',()=>api<Export>('/workflow-exports',body));
     history=await api(`/datasets/${id}/exports`);
   });
   const groups=[['confirmed','rGroupConfirmed'],['not_found','rGroupMissed'],['unchecked','rGroupAi']];
@@ -71,13 +78,13 @@
       {#if !selected.length}<p class={noSpecies?'field-error':'muted'} id="species-error">{t('rSaveIdle')}</p>{/if}
       {#each groups as [status,title]}{@const rows=overview.species.filter(row=>row.presence.status===status)}{@const ids=rows.map(row=>row.species.id)}{@const all=ids.every(item=>selected.includes(item))}
         {#if rows.length}<details open={opened(status)}><summary>{t(title)} · {fill('wSpeciesCount',{n:rows.length})}</summary>
-          <Button size="sm" disabled={exportFiles.pending} onclick={()=>selected=all?selected.filter(item=>!ids.includes(item)):[...new Set([...selected,...ids])]}>{t(all?'rSelectNone':'rSelectAll')}</Button>
+          <Button size="sm" disabled={exportFiles.pending||!live} onclick={()=>selected=all?selected.filter(item=>!ids.includes(item)):[...new Set([...selected,...ids])]}>{t(all?'rSelectNone':'rSelectAll')}</Button>
           {#if status==='unchecked'}<p class="notice">{t('rAiOnlyCaution')}</p>{/if}
-          {#each rows as row}<label class="export-species"><input type="checkbox" bind:group={selected} value={row.species.id} aria-label={commonName(row.species,app.locale)||row.species.scientific_name} disabled={exportFiles.pending} aria-invalid={noSpecies||undefined} aria-describedby={noSpecies?'species-error':undefined}/>
+          {#each rows as row}<label class="export-species"><input type="checkbox" bind:group={selected} value={row.species.id} aria-label={commonName(row.species,app.locale)||row.species.scientific_name} disabled={exportFiles.pending||!live} aria-invalid={noSpecies||undefined} aria-describedby={noSpecies?'species-error':undefined}/>
             <span>{commonName(row.species,app.locale)}<i class="scientific-name">{row.species.scientific_name}</i>
               <span class="muted">{presenceText(row.presence)} · {t('wActivity')}: {activityLine(row.models)}</span></span></label>{/each}
         </details>{/if}{/each}
-      {#if !isTauri()}<label>{t('exportFolder')}<input bind:value={folder} disabled={exportFiles.pending} aria-invalid={noFolder||undefined} aria-describedby={noFolder?'folder-error':undefined}/></label>
+      {#if !isTauri()}<label>{t('exportFolder')}<input bind:value={folder} disabled={exportFiles.pending||!live} aria-invalid={noFolder||undefined} aria-describedby={noFolder?'folder-error':undefined}/></label>
         {#if noFolder}<p class="field-error" id="folder-error">{t('rNeedFolder')}</p>{/if}{/if}
       <!-- Same shape as adding recordings: a status box that is always there, then one fixed main button. -->
       <div class="status-box" role="status" aria-live="polite">
@@ -90,8 +97,8 @@
           <p class="path">{output.folder_path}</p>
         {:else}<p>{t('rExportContents')}</p>{/if}
       </div>
-      <Button variant={output?'default':'primary'} pending={exportFiles.pending} aria-describedby="export-reason" onclick={()=>{if(missing){tried=true;void focusMissing();}else exportFiles.run();}}>{t('rCreate')}</Button>
-      <p class={tried&&missing?'field-error':'muted'} id="export-reason">{missing}</p>
+      <Button variant={output?'default':'primary'} pending={exportFiles.pending} disabled={!live||!!app.operation} aria-describedby="export-reason" onclick={()=>{if(missing){tried=true;void focusMissing();}else exportFiles.run();}}>{t('rCreate')}</Button>
+      <p class={tried&&missing?'field-error':'muted'} id="export-reason">{missing||(app.operation&&!exportFiles.pending?t('management_busy'):'')}</p>
     </section>
     {#if history.length}<section class="panel" id="saved-reports"><h2>{t('wExportHistory')}</h2>{#each history as item}{@const from=item.start_date??item.results?.[0]?.start_date}{@const to=item.end_date??item.results?.[0]?.end_date}<div class="history">
       <div><p>{when(item.created_at)}</p>

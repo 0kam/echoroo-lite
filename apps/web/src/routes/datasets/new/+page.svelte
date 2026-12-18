@@ -1,19 +1,24 @@
+<script lang="ts" module>
+  type Preview={count:number;seconds:number;first:string|null;last:string|null;skipped:{path:string;code:string}[]};
+  // The folder check, kept across pages: coming back with the same folder, site and time zone shows it instead of starting again.
+  let running:{key:string;promise:Promise<Preview>;done:boolean}|null=null;
+</script>
+
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { isTauri } from '@tauri-apps/api/core';
   import { chooseDirectory } from '$lib/files';
   import { api } from '$lib/api.svelte';
-  import { app,t,fileName,duration,refreshCatalog,rememberDataset } from '$lib/app.svelte';
+  import { app,t,fileName,duration,operate,refreshCatalog,rememberDataset,scanText } from '$lib/app.svelte';
   import Button from '$lib/ui/Button.svelte';
   import Spinner from '$lib/ui/Spinner.svelte';
   import SiteMap from '$lib/SiteMap.svelte';
   import { analysisSeconds,appHref,fill,focusMissing,missingText,returnPath,roughTime } from '$lib/workflow';
   import { createTask } from '$lib/ui/task.svelte';
   import { notify } from '$lib/ui/toast.svelte';
-  type Preview={count:number;seconds:number;first:string|null;last:string|null;skipped:{path:string;code:string}[]};
   const query=new URL(page.url.hash.slice(1),page.url).searchParams;
   const pcZone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
   const zones=Intl.supportedValuesOf('timeZone');
@@ -32,28 +37,38 @@
   // The folder is checked as soon as it is chosen (and again if the time zone changes); there is no separate check button.
   let preview=$state<Preview|null>(null),scanning=$state(false),scanError=$state(''),scanVersion=0;
   // After the person chooses a folder, its result (often "already added") is brought into view; restoring a draft does not scroll.
-  let reveal=false;
-  async function scan(){
+  let reveal=false,alive=true;
+  onDestroy(()=>{alive=false;});
+  // `again`: read the folder anew (chosen again, or "Check again") instead of showing the check already made.
+  async function scan(again=false){
     const version=++scanVersion;preview=null;scanError='';register.error='';
     if(!folder){scanning=false;return;}
-    if(scanning)await api('/operations/cancel',{}).catch(()=>{});
-    scanning=true;
-    try{const result=await api<Preview>('/imports/preview',{folder,site_id:body().site_id,timezone:scanZone});if(version===scanVersion)preview=result;}
-    catch(e){if(version===scanVersion)scanError=e instanceof Error?e.message:'unknown_error';}
-    finally{if(version===scanVersion){scanning=false;if(reveal){reveal=false;await tick();document.getElementById('check-add')?.scrollIntoView({block:'nearest'});}}}
+    const key=JSON.stringify([folder,body().site_id,scanZone]);
+    if(again||running?.key!==key){
+      if(running&&!running.done)await api('/operations/cancel',{}).catch(()=>{});
+      const job={key,done:false,promise:operate('opScan',()=>api<Preview>('/imports/preview',{folder,site_id:body().site_id,timezone:scanZone}))};
+      job.promise.finally(()=>job.done=true).catch(()=>{});running=job;
+    }
+    const job=running!;scanning=true;
+    // A finished check is kept until the folder is chosen again or added: on a slow disk it takes minutes, and adding re-checks each file.
+    try{const result=await job.promise;if(!alive)return;if(version===scanVersion)preview=result;}
+    catch(e){if(!alive)return;if(running===job)running=null;if(version===scanVersion)scanError=e instanceof Error?e.message:'unknown_error';}
+    finally{if(alive&&version===scanVersion){scanning=false;if(reveal){reveal=false;await tick();document.getElementById('check-add')?.scrollIntoView({block:'nearest'});}}}
   }
   $effect(()=>{if(!restored)return;void folder;void scanZone;untrack(()=>void scan());});
   // Choosing the same folder again re-reads it (e.g. after renaming files); the effect only runs when the value changes.
-  const setFolder=(value:string)=>{reveal=true;if(value!==folder)folder=value;else if(!scanning)void scan();};
+  const setFolder=(value:string)=>{reveal=true;if(value!==folder)folder=value;else if(!scanning)void scan(true);};
   const browse=createTask(async()=>{const picked=await chooseDirectory();if(picked)setFolder(picked);});
   const commitFolder=()=>setFolder(folderDraft.trim());
   const filenameExamples=['2MA04037_20240808_060000.wav','20240808T060000.wav','REC_2024-08-08_06-00-00_001.wav'];
   const stopOperation=createTask(async()=>{await api('/operations/cancel',{});});
   const register=createTask(async()=>{
-    const added=await api<{dataset_id:number;count:number}>('/imports',body());await refreshCatalog();
+    const added=await operate('opImport',()=>api<{dataset_id:number;count:number}>('/imports',body()));running=null;await refreshCatalog();
     const site=app.datasets.find(d=>d.id===added.dataset_id)!.site_id;
     const id=Math.min(...app.datasets.filter(d=>d.site_id===site).map(d=>d.id));rememberDataset(id);
     restored=false;sessionStorage.removeItem(draftKey);
+    // Left while adding: the recordings are in, but the page the person is on now stays.
+    if(!alive)return;
     await goto(resolve(`/datasets/${id}`));
     notify('uRecordingsAdded','success',undefined,{n:added.count.toLocaleString(app.locale)});
   });
@@ -66,7 +81,7 @@
   const missing=$derived(missingText([noName&&'siteName',(noLatitude||noLongitude)&&'uMapPlace',!folder&&'uChooseFolder']));
   // An empty or already-added folder is explained once, in the status box; the button only stays unavailable.
   // A failed check is explained once, in the status box with its retry button.
-  const blocked=$derived(scanning?'uScanWait':'');
+  const blocked=$derived(scanning?'uScanWait':app.operation?'management_busy':'');
   // Every AI in use analyses every new recording; nothing is shown until each has a speed measurement.
   const estimate=$derived(preview?.count?analysisSeconds(app.ai.models.filter(m=>m.enabled&&m.available).map(m=>({engine:m.id,recordings:preview!.count,seconds:preview!.seconds}))):null);
   const localTime=(iso:string)=>new Intl.DateTimeFormat(app.locale,{dateStyle:'medium',timeStyle:'short',hourCycle:'h23',timeZone:scanZone}).format(new Date(iso));
@@ -98,9 +113,9 @@
     </section>
     <section class="panel step-card stack" id="check-add"><h2>{t('uCheckAndAdd')}</h2>
       <div class="status-box" role="status" aria-live="polite">
-        {#if register.pending}<p class="busy"><Spinner/> {t('uAdding')}</p><Button size="sm" pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>
-        {:else if scanning}<p class="busy"><Spinner/> {t('uScanning')}</p><Button size="sm" pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>
-        {:else if scanError}<p class="error">{t(scanError)}</p><Button size="sm" onclick={()=>void scan()}>{t('uScanAgain')}</Button>
+        {#if register.pending}<p class="busy"><Spinner/> {t('uAdding')} {scanText()}</p><Button size="sm" pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>
+        {:else if scanning}<p class="busy"><Spinner/> {t('uScanning')} {scanText()}</p><Button size="sm" pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>
+        {:else if scanError}<p class="error">{t(scanError)}</p><Button size="sm" onclick={()=>void scan(true)}>{t('uScanAgain')}</Button>
         {:else if !preview}<p class="muted">{t('uScanIdle')}</p>
         {:else}
           {#if preview.count}<p><strong>{fill('uScanResult',{n:preview.count.toLocaleString(app.locale),duration:duration(preview.seconds)})}</strong></p>

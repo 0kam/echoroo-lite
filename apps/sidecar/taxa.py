@@ -114,7 +114,7 @@ def display(scores, labels, *, allowed=None, score_type='softmax', top_k=5, thre
     for window, row in enumerate(scores):
         start = window * window_s
         end = start + window_s if seconds is None else min(start + window_s, seconds)
-        for index in shown[np.argsort(-row[shown], kind='stable')[:top_k]]:
+        for index in shown[np.argsort(-row[shown], kind='stable')[:top_k]] if top_k else ():
             if threshold is None or row[index] >= threshold:
                 candidates.append((start, end, labels[index], float(row[index])))
         best = int(np.argmax(row))

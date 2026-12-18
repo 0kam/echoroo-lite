@@ -1,10 +1,10 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
-  import { onMount,tick } from 'svelte';
+  import { onDestroy,onMount,tick } from 'svelte';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { api } from '$lib/api.svelte';
-  import { app,t,datasetOf,siteOf } from '$lib/app.svelte';
+  import { app,t,datasetOf,operate,siteOf } from '$lib/app.svelte';
   import { commonName } from '$lib/species';
   import { appHref,fill,listenLabel,modelIntro,modelName,pageQuery,returnPath,share,versionFull,versionName,withQuery,type AIVersions,type LabelRow,type SpeciesAI,type TestReport,type Validation } from '$lib/workflow';
   import AudioRegion from '$lib/AudioRegion.svelte';
@@ -67,8 +67,10 @@
     if(saved.label&&!answered.includes(row))answered.unshift(row);
   },{toast:true});
   // The period the server used for this page, so a link without dates still makes the AI for what is shown.
-  const build=createTask(async()=>{await api('/custom-models',{dataset_id:id,species_id:speciesId,
-    start_date:info!.start_date,end_date:info!.end_date});skipped=[];await next.run();
+  let alive=true;
+  onDestroy(()=>{alive=false;});
+  const build=createTask(async()=>{const body={dataset_id:id,species_id:speciesId,start_date:info!.start_date,end_date:info!.end_date};
+    await operate('opModel',()=>api('/custom-models',body));if(!alive)return;skipped=[];await next.run();
     // The new AI's score on the test sounds is above the sounds: bring it into view.
     (document.getElementById('tests-title')??document.getElementById('next-sounds'))?.scrollIntoView({block:'start'});
     notify('mdBuilt','success',undefined,{n:info?.model?.round??1});});
@@ -261,10 +263,11 @@
           {#each info.reasons.filter(reason=>reason!=='custom_more_answers_needed') as reason}<p class="info">{t(reason)}</p>{/each}
           {#if measured&&info.can_train}<p class="info">{t('s3RebuildNote')}</p>{/if}{/if}
         <div class="actions">
-          {#if !collecting}<Button variant="primary" disabled={!info.can_train} pending={build.pending} onclick={()=>build.run()}>{t(model?'mdRebuild':'customModelCreate')}</Button>{/if}
+          {#if !collecting}<Button variant="primary" disabled={!info.can_train||!!app.operation} pending={build.pending} onclick={()=>build.run()}>{t(model?'mdRebuild':'customModelCreate')}</Button>{/if}
           {#if source}<Button disabled={build.pending} pending={next.pending} onclick={another}>{t('mdAnother')}</Button>{/if}
           <Button href={back}>{t('mdDone')}</Button>
         </div>
+        {#if app.operation&&!build.pending&&!collecting}<p class="muted">{t('management_busy')}</p>{/if}
         {#if build.pending}<p role="status"><Spinner/> {t('customModelPreparing')}</p><Button pending={stopOperation.pending} onclick={()=>stopOperation.run()}>{t('operationCancel')}</Button>{/if}
         {#if build.error}<p class="error" role="alert">{t(build.error)}</p>{/if}
         {#if next.error&&!error}<p class="error" role="alert">{t(next.error)}</p>{/if}

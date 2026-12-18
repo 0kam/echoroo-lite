@@ -390,6 +390,7 @@ def create_app(root, models, token):
     cancel = threading.Event()
     operation_cancel = threading.Event()
     lock = threading.Lock()
+    folder_scan = {'progress': None, 'kept': {}}  # the running folder scan's {done, total}; the last preview's rows
     worker = None
     gate = threading.Condition()
     requests = 0
@@ -908,10 +909,12 @@ def create_app(root, models, token):
 
     @app.get("/catalog")
     def catalog():
+        # No lock: it answers while a folder scan holds it, with that scan's progress.
         with connect(root) as db:
             return {"sites": [dict(r) for r in db.execute("SELECT * FROM sites")],
                     "datasets": [dict(r) for r in db.execute("SELECT * FROM datasets ORDER BY id DESC")],
-                    "jobs": [dict(r) for r in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 20")]}
+                    "jobs": [dict(r) for r in db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 20")],
+                    "scan": folder_scan['progress']}
 
     @app.get('/sites/states')
     def sites_states():
@@ -1164,7 +1167,9 @@ def create_app(root, models, token):
             operation_cancel.clear()
             return export_report(root, report_id, body.folder, body.svg, body.png, body.audio, operation_cancel)
 
-    def inspect(body, operation=None):
+    def inspect(body, operation=None, reuse=False):
+        """Look at the folder, showing progress in /catalog's `scan`. The last preview's rows are kept (one folder and
+        zone) so that registering right after it only compares each file's size and modification time."""
         zone = body.timezone
         if body.site_id is not None:
             with connect(root) as db:
@@ -1172,7 +1177,14 @@ def create_app(root, models, token):
             if row is None:
                 raise HTTPException(404, "not_found")
             zone = row[0]
-        return preview_folder(root, body.folder, zone, operation)
+        key = (str(Path(body.folder).expanduser().resolve()), zone)
+        try:
+            found = preview_folder(root, body.folder, zone, operation, lambda done, total: folder_scan.update(progress={'done': done, 'total': total}),
+                                   folder_scan['kept'].get(key) if reuse else None)
+        finally:
+            folder_scan['progress'] = None
+        folder_scan['kept'] = {} if reuse else {key: {record[0]: record for record in found[0]}}
+        return found
 
     @app.post("/imports/preview")
     def preview(body: PreviewRequest):
@@ -1188,7 +1200,7 @@ def create_app(root, models, token):
     def import_folder(body: ImportRequest):
         with lock:
             operation_cancel.clear()
-            records, skipped = inspect(body, operation_cancel)
+            records, skipped = inspect(body, operation_cancel, reuse=True)
             if not records:
                 raise CatalogError("no_audio")
             with connect(root) as db:

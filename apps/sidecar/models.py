@@ -132,7 +132,7 @@ def main_engine(root):
     return settings(root)['main']
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=64)  # the model files and every species AI's two files
 def _model_digest(path, size, modified):
     with open(path, 'rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
