@@ -1,8 +1,9 @@
 <script lang="ts">
   import { resolve } from '$app/paths';
   import { goto } from '$app/navigation';
+  import { onDestroy } from 'svelte';
   import { api } from './api.svelte';
-  import { app, t, activeJob } from './app.svelte';
+  import { app, t, activeJob, operate } from './app.svelte';
   import AudioRegion from './AudioRegion.svelte';
   import { screenName, taxonName, type Counts, type SearchExamples } from './heard';
   import Button from './ui/Button.svelte';
@@ -20,9 +21,14 @@
   const examples = $derived(found?.examples.filter(item => !left.includes(item.id)) ?? []);
   const time = (value: string) => new Intl.DateTimeFormat(app.locale, { dateStyle: 'medium', timeStyle: 'medium', hourCycle: 'h23', timeZone: timezone }).format(new Date(value));
   const dates = $derived(new URLSearchParams(range));
+  // Left while the search ran: the person stays on the page they went to.
+  let alive = true;
+  onDestroy(() => { alive = false; });
   const search = createTask(async () => {
-    await api('/search-runs', { dataset_id: datasetId, species_id: speciesId, start_date: dates.get('start_date'), end_date: dates.get('end_date'),
-      clips: examples.map(item => ({ source_kind: 'recording', source_id: item.recording_id, start_s: item.start_s, end_s: item.end_s })) });
+    const body = { dataset_id: datasetId, species_id: speciesId, start_date: dates.get('start_date'), end_date: dates.get('end_date'),
+      clips: examples.map(item => ({ source_kind: 'recording', source_id: item.recording_id, start_s: item.start_s, end_s: item.end_s })) };
+    await operate('opSearch', () => api('/search-runs', body));
+    if (!alive) return;
     if (ondone) ondone(); else await goto(resultsHref);
   });
   const total = $derived(counts ? counts.present + counts.absent + counts.unknown : 0);
@@ -35,7 +41,7 @@
       {#each examples as item (item.id)}<article class="example"><div class="example-head"><span>{time(item.local_time)}</span><span class="muted">{screenName(item.screen, item.extra)}</span>
         <Button size="sm" disabled={search.pending} onclick={() => left = [...left, item.id]}>{t('hdExRemove')}</Button></div>
         <AudioRegion source={item.source} fixedRange compact start={item.start_s} end={item.end_s} /></article>{/each}
-      <div class="actions"><Button variant="primary" pending={search.pending} disabled={!!activeJob()} onclick={() => search.run()}>{search.pending ? t('hdExSearching') : fill('hdExSearch', { n: examples.length })}</Button>
+      <div class="actions"><Button variant="primary" pending={search.pending} disabled={!!activeJob() || !!app.operation} onclick={() => search.run()}>{search.pending ? t('hdExSearching') : fill('hdExSearch', { n: examples.length })}</Button>
         {#if searchHref}<Button href={searchHref} disabled={search.pending}>{t('hdExOwn')}</Button>{/if}</div>
       {#if search.error}<p class="error" role="alert">{t(search.error)}</p>{/if}
     {:else}<p>{t(found.examples.length ? 'uChooseExample' : 'hdExNone')}</p>{#if searchHref}<div class="actions"><Button href={searchHref}>{t('hdExOwn')}</Button></div>{/if}{/if}

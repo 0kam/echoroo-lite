@@ -423,13 +423,16 @@ def detection(root, body, *, persist=True):
             if wanted is not None and not persist else None
         if selected_windows is not None:
             indexed_analysis, indexed_recording, indexed_starts, indexed_scores, indexed_best = selected_windows
+            # One stable sort instead of comparing every window per analysis; each analysis keeps its window order.
+            order = np.argsort(indexed_analysis, kind='stable')
+            sorted_analysis = indexed_analysis[order]
             def batches():
                 for analysis in analyses:
                     allowed = candidate_list(db, analysis)
                     if allowed is None:
                         yield analysis, allowed, None
                         continue
-                    chosen = indexed_analysis == analysis['id']
+                    chosen = order[np.searchsorted(sorted_analysis, analysis['id'], 'left'):np.searchsorted(sorted_analysis, analysis['id'], 'right')]
                     yield analysis, allowed, (np.array([wanted]), indexed_starts[chosen],
                         indexed_scores[chosen, None], indexed_best[chosen, None])
             batches = batches()
@@ -449,9 +452,14 @@ def detection(root, body, *, persist=True):
             selected_index = next((i for i, label in enumerate(labels) if label == wanted), None)
             width = window_s(body.engine)
             valid = []
+            began = datetime.fromisoformat(record['recorded_at'])
+            # Local dates only grow with time: a recording whose first and last local days are in the period has every window in it.
+            inside = str(body.start_date) <= began.astimezone(zone).date().isoformat() and \
+                (began + timedelta(seconds=max(record['seconds'], float(np.max(starts)) + width if len(starts) else 0) - 1e-6)).astimezone(zone).date().isoformat() <= str(body.end_date)
             for i, start in enumerate(starts):
-                key, local = window_key(record, float(start), zone)
-                if key not in cells or not window_in_scope(record,float(start),float(start)+width,zone,body.start_date,body.end_date):
+                local = (began + timedelta(seconds=float(start))).astimezone(zone)  # as window_key; ISO text only for evidence
+                key = (local.date().isoformat(), local.hour)
+                if key not in cells or not (inside or window_in_scope(record,float(start),float(start)+width,zone,body.start_date,body.end_date)):
                     continue
                 valid.append((i, key, local))
             indices = range(len(labels)) if wanted is None or persist else (() if selected_index is None else (selected_index,))
@@ -484,7 +492,7 @@ def detection(root, body, *, persist=True):
                         evidence.append({'recording_id': record['id'], 'analysis_id': analysis['id'], 'start_s': native_start,
                             'end_s': native_start + width, 'window_start_s': float(starts[i]),
                             'window_end_s': float(starts[i] + width), 'score': float(scores[i, j]), 'local_time': window_key(record, native_start, zone)[1],
-                            'window_local_time': local,
+                            'window_local_time': local.isoformat(),
                             'date': key[0], 'hour': key[1], 'status': 'ai_candidate'})
             checked_source(record)
         summaries = []

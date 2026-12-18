@@ -54,11 +54,11 @@ def predict_species(key, latitude, longitude, week):
                      prediction.to_structured_array()['species_name'])
 
 
-def usual_at(root, site, record):
+def usual_at(root, site, record, key=None):
     """The species (BirdNET names) predicted at the site in the week or weeks of one recording, by its local dates,
     and a short text of all that answer depends on. (None, 'japan') without a usable geo model: the caller falls
-    back to the Japan checklist."""
-    key = model_key(root)
+    back to the Japan checklist. `key`: `model_key(root)`, when the caller already has it."""
+    key = key or model_key(root)
     if key[1] is None:
         return None, 'japan'
     zone = ZoneInfo(site['timezone'])

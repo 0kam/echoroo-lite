@@ -61,6 +61,28 @@ class WorkflowCheck(unittest.TestCase):
                     self.assertEqual(client.get('/datasets/1/overview').status_code,200)
                     self.assertTrue(batches.called)
 
+    def test_read_pages_check_files_again_after_30_seconds_or_a_change(self):
+        import time
+        from results_workflow import fingerprint
+        from storage import CatalogError
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); audio=root/'20240808_060000.wav'
+            sf.write(audio,np.zeros(6000),1000)
+            with TestClient(create_app(root,root,'test'),headers={'Authorization':'Bearer test'}) as client:
+                client.post('/imports',json=dict(folder=str(root),site_name='Site',dataset_name='Data',timezone='Asia/Tokyo',latitude=35,longitude=138))
+            later=lambda: patch('time.monotonic',return_value=time.monotonic()+31)
+            fingerprint(root,1)
+            hidden=audio.rename(root/'hidden.wav')
+            with patch('results_workflow.checked_source') as check:
+                fingerprint(root,1)  # same revision within 30 s: no file is looked at
+                check.assert_not_called()
+            with later(), self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)
+            with self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)  # a failure is not kept
+            hidden.rename(audio); fingerprint(root,1)
+            audio.rename(hidden)
+            with connect(root) as db: db.execute("UPDATE sites SET name='Renamed'")
+            with self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)  # a change checks at once
+
     @patch('results_workflow.predict_species', return_value=frozenset({'Horornis diphone'}))
     def test_region_status_uses_geo_for_all_payloads_without_birdnet(self, predict):
         from analysis import save

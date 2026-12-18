@@ -2,9 +2,10 @@
 import hashlib
 import json
 import shutil
+import time
 from pathlib import Path
 
-from storage import CatalogError, connect
+from storage import CatalogError, checked_recently, connect, remember_check
 
 
 def site_details(root, site_id):
@@ -30,19 +31,27 @@ def location_status(db, site, enabled=None):
     hashes = {engine: model_identity(root, engine)[1] for engine in enabled}
     engines = {}
     stale = False
+    # Segments and their vectors are written and removed together (`analysis.save`, `management`).
     rows = db.execute('''SELECT a.id,a.recording_id,a.engine,a.metadata,a.scores_path,
-        e.analysis_id IS NOT NULL AS embedded FROM analyses a LEFT JOIN
-        (SELECT s.analysis_id FROM vectors v JOIN segments s ON s.id=v.rowid GROUP BY s.analysis_id) e
-        ON e.analysis_id=a.id JOIN recordings r ON r.id=a.recording_id
+        EXISTS(SELECT 1 FROM segments s WHERE s.analysis_id=a.id) AS embedded FROM analyses a
+        JOIN recordings r ON r.id=a.recording_id
         JOIN datasets d ON d.id=r.dataset_id WHERE d.site_id=? AND a.id IN
         (SELECT MAX(id) FROM analyses GROUP BY recording_id,engine)''', (site['id'],))
+    revision = db.execute('SELECT version FROM result_revision WHERE id=1').fetchone()[0]
+    check, started = (str(root), 'scores', site['id']), time.monotonic()
+    known = checked_recently(check, revision)
+    found = set()
     for row in rows:
         if row['engine'] not in enabled:
             continue
         meta = analysis_metadata(row['metadata'])
         if hashes[row['engine']] and meta.get('model_sha256') != hashes[row['engine']]:
             continue
-        if not Path(row['scores_path']).is_file() or REGISTRY[row['engine']]['main_capable'] and not row['embedded']:
+        if row['scores_path'] in (known or ()) or Path(row['scores_path']).is_file():
+            found.add(row['scores_path'])
+        else:
+            continue
+        if REGISTRY[row['engine']]['main_capable'] and not row['embedded']:
             continue
         geo = meta if row['engine']=='birdnet' else {}
         matches = row['engine'] != 'birdnet' or all(geo.get(key)==site[key] for key in ('latitude','longitude'))
@@ -52,6 +61,9 @@ def location_status(db, site, enabled=None):
         stale |= not matches
         if matches:
             engines.setdefault(row['recording_id'], set()).add(row['engine'])
+    if known is None:
+        # Only files found are kept: a missing one is looked for again on the next call.
+        remember_check(check, revision, started, found)
     required = set(enabled)
     complete = {rid for rid, values in engines.items() if required <= values}
     return complete, stale

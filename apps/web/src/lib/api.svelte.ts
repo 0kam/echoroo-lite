@@ -36,6 +36,11 @@ export async function api<T>(path: string, body?: unknown, method = body === und
     return binary ? response.arrayBuffer() as Promise<T> : response.json();
   } finally { untrack(() => activity.count--); }
 }
+// Last payload per GET path fetched through `fresh`, so a page opened again shows it at once while it refreshes.
+// Opt-in: spectrograms and other bulky GETs stay out of it.
+const recent = new Map<string, unknown>();
+export const cached = <T>(path: string) => recent.get(path) as T | undefined;
+export const fresh = <T>(path: string) => api<T>(path).then(data => { recent.set(path, data); return data; });
 export function audioURL(id: number) {
   return `${connection.url}/recordings/${id}/audio?token=${encodeURIComponent(connection.token)}`;
 }

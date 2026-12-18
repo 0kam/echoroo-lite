@@ -236,6 +236,33 @@ class SidecarCheck(unittest.TestCase):
                             self.assertEqual(partial.content, response.content[span])
                         self.assertEqual(client.get(url, headers={"Range": "bytes=9999999-"}).status_code, 416)
 
+    def test_folder_scan_progress_and_registering_after_a_preview(self):
+        import storage
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); folder = root / "audio"; folder.mkdir()
+            for second in range(4):
+                sf.write(folder / f"20240808_06000{second}.wav", np.zeros(1000), 1000)
+            body = dict(folder=str(folder), site_name="Test", dataset_name="Test", timezone="Asia/Tokyo", latitude=35, longitude=138)
+            with TestClient(create_app(root / "data", root, "test"), headers={"Authorization": "Bearer test"}) as client:
+                seen = []
+                inspect = storage.inspect_audio
+                def watched(path, zone):
+                    seen.append(client.get("/catalog").json()["scan"])  # answers while the scan holds the lock
+                    return inspect(path, zone)
+                with patch("storage.inspect_audio", side_effect=watched):
+                    self.assertEqual(client.post("/imports/preview", json=body).json()["count"], 4)
+                self.assertEqual(seen, [{"done": done, "total": 4} for done in range(4)])
+                self.assertIsNone(client.get("/catalog").json()["scan"])
+                # Registering right after: only a changed or new file is read again; a removed one is left out.
+                sf.write(folder / "20240808_060001.wav", np.zeros(3000), 1000)
+                (folder / "20240808_060002.wav").unlink()
+                sf.write(folder / "20240808_060009.wav", np.zeros(2000), 1000)
+                with patch("storage.inspect_audio", wraps=inspect) as read:
+                    self.assertEqual(client.post("/imports", json=body).json()["count"], 4)
+                self.assertEqual(sorted(Path(call.args[0]).name for call in read.call_args_list), ["20240808_060001.wav", "20240808_060009.wav"])
+                self.assertEqual({Path(r["path"]).name: r["seconds"] for r in client.get("/datasets/1/recordings").json()},
+                                 {"20240808_060000.wav": 1, "20240808_060001.wav": 3, "20240808_060003.wav": 1, "20240808_060009.wav": 2})
+
     def test_import_time_auth_duplicate_and_source_integrity(self):
         self.assertEqual(recording_time("rec_20240808_060000.wav", "Asia/Tokyo")[1], "2024-08-07T21:00:00+00:00")
         for name in ["20240808-060000.wav", "20240808T060000.wav", "20240808060000.wav",

@@ -71,7 +71,14 @@ class HeardTest(unittest.TestCase):
             # Both heard sounds were another species: they move to the tit and are no longer rows of the warbler,
             # for which they are "not heard" all the same (history, and material for its AI below).
             ids = [r['id'] for r in heard['rows']]
+            def kinds():
+                with connect(self.data) as db:
+                    return {key.split(':')[0] for (key,) in db.execute('SELECT cache_key FROM workflow_cache')}
+            self.assertEqual(client.get('/datasets/1/overview').status_code, 200)
+            self.assertLessEqual({'detection-site-v7', 'overview-v22'}, kinds())
             self.assertEqual(client.post('/heard/fix', json=dict(dataset_id=1, ids=ids, action='other', species_id=tit)).json()['changed'], 2)
+            # An answer keeps what only recordings and scores make, and drops what answers feed.
+            self.assertIn('detection-site-v7', kinds()); self.assertNotIn('overview-v22', kinds())
             summary = {r['species']['scientific_name']: r['site'] for r in client.get('/datasets/1/heard').json()['rows']}
             self.assertEqual(summary, {'Horornis diphone': {'present': 0, 'absent': 1, 'unknown': 0},
                                        'Parus cinereus': {'present': 2, 'absent': 0, 'unknown': 0}})

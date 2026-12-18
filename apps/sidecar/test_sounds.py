@@ -16,7 +16,7 @@ import numpy as np
 from scipy.special import expit
 
 from reports import window_key
-from storage import CatalogError, connect
+from storage import CatalogError, connect, forget_answers
 
 SCHEMA = '''
     CREATE TABLE IF NOT EXISTS test_recordings (
@@ -117,7 +117,7 @@ def freeze(root, ctx, species_id):
                        [(site_id, species_id, recording) for recording in test])
         # The same clock and format as `labels.created_at`.
         db.execute("INSERT INTO test_phases(site_id,species_id,state,fixed_at) VALUES(?,?,'fixed',strftime('%Y-%m-%d %H:%M:%f','now'))", (site_id, species_id))
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return {'state': 'fixed'}
 
 

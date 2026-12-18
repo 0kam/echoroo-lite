@@ -1,6 +1,7 @@
 """Read-only result views; only exports freeze reports into permanent history."""
 import hashlib
 import json
+import time
 import zlib
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -10,14 +11,18 @@ from reports import detection, options, snapshot_view
 from region import model_key as geo_model_key, predict_species, week_number
 from models import default_threshold, enabled_engines, selected_engines, main_identity, main_engine, model_identity
 from species import canonical_scientific_name, names_for
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_recently, checked_source, connect, remember_check
 
 
 def fingerprint(root, dataset_id):
     with connect(root) as db:
-        for record in db.execute('SELECT * FROM site_recordings WHERE scope_id=?', (dataset_id,)):
-            checked_source(record)
         revision = db.execute('SELECT version FROM result_revision WHERE id=1').fetchone()[0]
+        key = (str(root), 'sources', dataset_id)
+        if not checked_recently(key, revision):
+            started = time.monotonic()
+            for record in db.execute('SELECT * FROM site_recordings WHERE scope_id=?', (dataset_id,)):
+                checked_source(record)
+            remember_check(key, revision, started)
     return cached_fingerprint(root, dataset_id, revision)
 
 
@@ -76,7 +81,9 @@ def context(root, dataset_id, first=None, last=None):
         revision.append([tuple(r) for r in db.execute("SELECT id,json_extract(snapshot,'$.stage'),json_extract(snapshot,'$.method') FROM validation_sessions ORDER BY id")])
         # A species AI made again keeps its id; its files' digest tells the versions apart.
         revision.append([tuple(r) for r in db.execute('SELECT id,artifact_sha256 FROM custom_models ORDER BY id')])
-        revision.append([tuple(r) for r in db.execute('SELECT id,names FROM species ORDER BY id')])
+        # User-given names only; the row count notices species added without names.
+        revision.append([db.execute('SELECT COUNT(*) FROM species').fetchone()[0],
+                         *(tuple(r) for r in db.execute("SELECT id,names FROM species WHERE names<>'{}' ORDER BY id"))])
     result['names_revision']=hashlib.sha256(json.dumps(revision[-1]).encode()).hexdigest()
     with connect(root) as db:
         revision.append([tuple(r) for r in db.execute('SELECT id,answers FROM quiz_sessions ORDER BY id')])
@@ -123,7 +130,8 @@ def region_statuses(root, ctx, scientific_names):
 
 
 def cached(root, key, build):
-    key = hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()
+    # The kind prefix lets `storage.forget_answers` keep what answers cannot change.
+    key = f"{key[0]}:{hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()}"
     with connect(root) as db:
         row = db.execute('SELECT snapshot FROM workflow_cache WHERE cache_key=?', (key,)).fetchone()
     if row:
@@ -158,8 +166,10 @@ def custom_snapshot(root, ctx, model):
     def build():
         result = report_snapshot(root, ctx, model['id'], threshold)
         result['created_at'] = model['created_at']
-        return attach_validation(result, quality)
-    return cached(root, ['custom-report-v5', ctx['revision'], ctx['start_date'], ctx['end_date'], model['id']], build)
+        return result
+    # Keyed by what the snapshot is made of (the model as listed: files, run, names), not by answers; as detection_snapshot.
+    return attach_validation(cached(root, ['custom-report-v6', ctx['fingerprint'], ctx['site'], ctx['dataset'], ctx['start_date'],
+                                           ctx['end_date'], model, threshold], build), quality)
 
 
 def current_validations(root, ctx):

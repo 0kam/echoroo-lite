@@ -12,7 +12,7 @@
   const job = $derived(activeJob());
   const jobHere = $derived(job?.dataset_id === id ? job : null);
   const history = $derived(app.jobs.filter(j => j.dataset_id === id && j !== jobHere).slice(0, 3));
-  let records = $state<Recording[]>([]), loading = $state(true), loadError = $state('');
+  let records = $state.raw<Recording[]>([]), loading = $state(true), loadError = $state('');
   let recordingDate = $state(''), pageIndex = $state(0);
   const PAGE = 100;
   const filtered = $derived(records.filter(r => !recordingDate || r.original_time.startsWith(recordingDate)));

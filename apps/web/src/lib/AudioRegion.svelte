@@ -30,7 +30,7 @@
   const invalidId=$props.id();
   const choosing = $derived(!fixedRange && selectable);
   const mediaPath = $derived(source.kind==='quiz' ? `/quiz/sessions/${source.id}/questions/${source.position}` : `/sources/${source.kind}/${source.id}`);
-  let canvas=$state<HTMLCanvasElement>(null!), audio: HTMLAudioElement;
+  let canvas=$state<HTMLCanvasElement>(null!), audio: HTMLAudioElement, root: HTMLDivElement;
   let viewStart = $state(0), span = $state(30), loading = $state(true), error = $state('');
   let cursor = $state(0), playhead = $state<number | null>(null);
   let ticks = $state<Tick[]>([]), loadedScale = '', figureHeight = $state(0);
@@ -66,9 +66,9 @@
     } catch (e) { if (version === request) error = e instanceof Error ? e.message : 'unknown_error'; }
     finally { if (version === request) loading = false; }
   }
-  function navigate(value: number) {
+  function navigate(value: number, draw = true) {
     viewStart = Math.max(0, Math.min(source.seconds - Math.min(span, source.seconds), Number.isFinite(value) ? value : 0));
-    void load();
+    if (draw) void load();
   }
   function pointerTime(event: PointerEvent) {
     const bounds = event.currentTarget instanceof HTMLElement ? event.currentTarget.getBoundingClientRect() : canvas.getBoundingClientRect();
@@ -140,14 +140,18 @@
     playbackVersion++; cancelMetadata?.(); audio?.pause(); clearTimeout(stopTimer); stopAt = null; status = 'idle';
   }
   // Switching mel/linear anywhere reloads this figure at the same position.
-  $effect(() => { if (initialized && !zoomable && app.frequencyScale !== loadedScale) untrack(() => void load()); });
+  // Not before the first figure: that one is drawn in the scale chosen by then.
+  $effect(() => { if (initialized && !zoomable && loadedScale && app.frequencyScale !== loadedScale) untrack(() => void load()); });
   onMount(() => {
     if(fixedRange)span=Math.min(60,end-start);
-    navigate(fixedRange?start:Math.floor(start / span) * span);
+    navigate(fixedRange?start:Math.floor(start / span) * span, false);
     initialized=true;
+    // The figure is fetched when it first comes into view (never inside a closed <details>), unless playing or browsing fetched it already.
+    const seen = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { seen.disconnect(); if (!request) void load(); } });
+    seen.observe(root);
     if (autoplay) void play();
     // Release the media player at once: WebKit (Tauri) stops loading any sound after a few hundred players pile up.
-    return () => { request++; stop(); audio?.removeAttribute('src'); audio?.load(); };
+    return () => { seen.disconnect(); request++; stop(); audio?.removeAttribute('src'); audio?.load(); };
   });
 </script>
 
@@ -159,7 +163,7 @@
     {:else}{status === 'loading' ? t('loading') + ' · ' + t('pause') : status === 'playing' ? '❚❚ ' + t('pause') : '▶ ' + t(choosing?'playRange':'uListen')}{/if}
   </Button>
 {/snippet}
-<div class="region" class:compact class:zoomable class:dense style:--spec-height={compact?'var(--spec-sm)':fixedRange?'var(--spec-md)':'var(--spec-view)'}>
+<div class="region" bind:this={root} class:compact class:zoomable class:dense style:--spec-height={compact?'var(--spec-sm)':fixedRange?'var(--spec-md)':'var(--spec-view)'}>
   {#if !fixedRange && source.seconds>span}<div class="region-controls">
     <Button disabled={viewStart<=0} onclick={()=>{playhead=null;navigate(viewStart-span);}}>‹ {t('previousView')}</Button>
     <label class="position">{t('viewStart')}<input type="range" min="0" max={Math.max(0,source.seconds-span)} step="1" value={viewStart} oninput={e=>{playhead=null;navigate(e.currentTarget.valueAsNumber);}}/></label>

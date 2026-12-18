@@ -18,6 +18,7 @@ from models import REGISTRY, available, default_threshold, enabled_engines, main
 
 from species import birdnet_species_mapping
 from taxa import display, in_japan
+from reports import analysis_metadata
 from storage import CatalogError, checked_source, connect
 
 log = logging.getLogger(__name__)
@@ -175,10 +176,9 @@ def pending_pairs(root, models, records, site, redo=()):
     classes = {engine: file_sha256(Path(models) / REGISTRY[engine]['files'][1])
                for engine in engines if engine not in ('perch', 'birdnet')}
     with connect(root) as db:
-        latest = {(r['recording_id'], r['engine']): r for r in db.execute('''SELECT a.*,
-            e.analysis_id IS NOT NULL AS embedded FROM analyses a LEFT JOIN
-            (SELECT s.analysis_id FROM vectors v JOIN segments s ON s.id=v.rowid GROUP BY s.analysis_id) e
-            ON e.analysis_id=a.id WHERE recording_id IN (SELECT value FROM json_each(?)) AND
+        latest = {(r['recording_id'], r['engine']): r for r in db.execute('''SELECT a.recording_id,a.engine,a.metadata,a.scores_path,
+            EXISTS(SELECT 1 FROM segments s WHERE s.analysis_id=a.id) AS embedded FROM analyses a
+            WHERE recording_id IN (SELECT value FROM json_each(?)) AND
             id IN (SELECT MAX(id) FROM analyses GROUP BY recording_id,engine)''',
             (json.dumps([r['id'] for r in records]),))}
         changed = bool(db.execute('SELECT 1 FROM changed_locations WHERE site_id=?', (site.get('id'),)).fetchone())
@@ -187,7 +187,7 @@ def pending_pairs(root, models, records, site, redo=()):
         missing = []
         for engine in engines:
             row = latest.get((record['id'], engine))
-            meta = json.loads(row['metadata']) if row else {}
+            meta = analysis_metadata(row['metadata']) if row else {}
             matches = row is not None and Path(row['scores_path']).is_file() and meta.get('model_sha256') == hashes[engine]
             if matches and REGISTRY[engine]['main_capable']:
                 matches = bool(row['embedded'])
@@ -338,7 +338,7 @@ def partial_analyses(root, records, ids=False):
             (json.dumps([r['id'] for r in records]), *UPGRADABLE)).fetchall()
     found = {}
     for row in rows:
-        if not json.loads(row['metadata']).get('all_classes'):
+        if not analysis_metadata(row['metadata']).get('all_classes'):
             found.setdefault(row['engine'], []).append(row['recording_id'])
     return found if ids else {engine: len(recordings) for engine, recordings in found.items()}
 

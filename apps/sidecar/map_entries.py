@@ -29,12 +29,13 @@ def _same(point, row):
     return overlap > 0.5 * min(point['end_s'] - point['start_s'], row['end_s'] - row['start_s']) - 1e-6
 
 
-def _load(db, run):
-    """The map's points in position order, its tree, and for each point what was answered by ear in it."""
-    points = [dict(r) for r in db.execute('''SELECT p.position,p.segment_id,p.candidates,a.recording_id,s.analysis_id,s.start_s,s.end_s
+def _load(db, run, candidates=True):
+    """The map's points in position order, its tree, and for each point what was answered by ear in it. Without
+    `candidates` the points have none (the ways in that do not look at the AI's candidates)."""
+    points = [dict(r) for r in db.execute(f'''SELECT p.position,p.segment_id,{'p.candidates,' if candidates else ''}a.recording_id,s.analysis_id,s.start_s,s.end_s
         FROM explore_points p JOIN segments s ON s.id=p.segment_id JOIN analyses a ON a.id=s.analysis_id
         WHERE p.run_id=? ORDER BY p.position''', (run['id'],))]
-    for point in points:
+    for point in points if candidates else ():
         point['candidates'] = json.loads(point['candidates'])
     nodes = {r['node']: dict(r) for r in db.execute('SELECT node,parent,lo,hi FROM explore_nodes WHERE run_id=?', (run['id'],))}
     for node in nodes.values():
@@ -217,7 +218,7 @@ def by_examples(root, dataset_id, species_id):
     examples = chosen_examples['examples']
     with connect(root) as db:
         taxon = _species(db, species_id)
-        points, nodes, answers = _load(db, run)
+        points, nodes, answers = _load(db, run, False)
     params = json.loads(run['params'])
     placed = []  # the map point each example lies in
     for example in examples:
@@ -266,7 +267,7 @@ def by_clip(root, models, dataset_id, species_id, kind, source_id, start_s, end_
     order = _clip_order(root, models, run['id'], engine, kind, source_id, start_s, end_s)
     with connect(root) as db:
         taxon = _species(db, species_id)
-        points, nodes, answers = _load(db, run)
+        points, nodes, answers = _load(db, run, False)
     near = np.zeros(len(points), dtype=bool)
     near[list(order)] = True
     return {'species': names_for(taxon), **_found(points, nodes, answers, near, species_id)}
@@ -309,7 +310,7 @@ def unsure(root, dataset_id):
     # The map reads the same roll-ups as the site page; `pending` says how many analyses' are still being found.
     pending = catch_up(root, dataset_id)
     with connect(root) as db:
-        points, nodes, answers = _load(db, run)
+        points, nodes, answers = _load(db, run, False)
         at = {(p['analysis_id'], round(p['start_s'], 3)): p['position'] for p in points}
         labels = {}  # position -> the species the AI answered
         for row in db.execute('SELECT analysis_id,start_s,top_label FROM rollups WHERE score>=? AND analysis_id IN (SELECT value FROM json_each(?))',

@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from scipy.special import expit
 
-from storage import CatalogError, connect
+from storage import CatalogError, connect, forget_answers
 
 SCHEMA = '''
     CREATE TABLE IF NOT EXISTS species_ai_options (
@@ -50,7 +50,7 @@ def set_all_sites(root, dataset_id, species_id, on):
             raise CatalogError('not_found')
         db.execute('''INSERT INTO species_ai_options(site_id,species_id,all_sites) VALUES(?,?,?)
             ON CONFLICT(site_id,species_id) DO UPDATE SET all_sites=excluded.all_sites''', (site[0], species_id, int(bool(on))))
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return {'all_sites': bool(on)}
 
 
@@ -273,7 +273,7 @@ def _take(root, ctx, species_id, weights, intercept, counts, source, material, o
             db.execute('UPDATE custom_models SET snapshot=?,artifact_path=?,artifact_sha256=?,scores_path=?,scores_sha256=? WHERE id=?',
                        (json.dumps(snapshot, allow_nan=False), str(final / 'model.npz'), artifact, str(final / 'scores.npz'), scores, model_id))
             choose(db, ctx['site']['id'], species_id, model_id)
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
         raise
@@ -506,7 +506,7 @@ def set_aside(root, ctx, species_id, model_id):
             raise CatalogError('not_found')
         db.execute('INSERT OR IGNORE INTO species_ai_seen(site_id,species_id,model_id,round) VALUES(?,?,?,?)',
                    (ctx['site']['id'], species_id, model_id, json.loads(row[0]).get('round', 1)))
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return {'model_id': model_id}
 
 
@@ -523,7 +523,7 @@ def use(root, ctx, model_id):
         row = dict(row)
         if row['site_id'] == ctx['site']['id']:
             choose(db, ctx['site']['id'], row['species_id'], model_id)
-            db.execute('DELETE FROM workflow_cache')
+            forget_answers(db)
             return get_model(root, model_id)
     snap = json.loads(row['snapshot'])
     engine, sha = snap['feature']['engine'], snap['feature']['model_sha256']
@@ -541,7 +541,7 @@ def use(root, ctx, model_id):
             if was.get('imported') and was['imported'].get('from_model') == source.get('from_model') and source.get('from_model') is not None \
                     and was['imported'].get('round') == source.get('round') and [was['scope'][k] for k in ('start_date', 'end_date')] == [ctx['start_date'], ctx['end_date']]:
                 choose(db, ctx['site']['id'], row['species_id'], other['id'])
-                db.execute('DELETE FROM workflow_cache')
+                forget_answers(db)
                 return get_model(root, other['id'])
     weights, intercept = _weights(row)
     material = load_material(Path(root) / 'custom-models' / str(row['id']) / MATERIAL)
@@ -665,5 +665,5 @@ def import_heard(root, dataset_id, path):
         from validation import refresh
         for piece in touched:
             refresh(root, db, *piece)
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return result

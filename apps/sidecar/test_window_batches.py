@@ -1,5 +1,6 @@
 """Batch caching must preserve each recording's labels, scores and empty windows."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -71,7 +72,8 @@ class RevisionCheck(unittest.TestCase):
                     db.execute('UPDATE sites SET latitude=36 WHERE id=1')
                 self.assertNotEqual(fingerprint(root, 1), before)
                 path.write_bytes(b'changed audio')
-                with self.assertRaises(CatalogError):
+                # Read pages look at the files again after 30 seconds (or a catalogue change).
+                with patch('time.monotonic', return_value=time.monotonic() + 31), self.assertRaises(CatalogError):
                     fingerprint(root, 1)
 
 

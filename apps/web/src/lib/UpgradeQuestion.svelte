@@ -18,7 +18,9 @@
   const busy=$derived(app.jobs.some(job=>job.status==='queued'||job.status==='running'));
   async function load(){try{entries=await api<Entry[]>('/analysis-upgrade');}catch{/* Without an answer nothing is asked. */}}
   // Asked again after recordings are added or removed and after each analysis ends.
-  $effect(()=>{void app.recordingsVersion;void app.jobs.map(job=>`${job.id}:${job.status}`).join(',');void load();});
+  // A string, not app.jobs itself: the catalogue poll replaces that array every 2 s.
+  const jobSignature=$derived(app.jobs.map(job=>`${job.id}:${job.status}`).join(','));
+  $effect(()=>{void app.recordingsVersion;void jobSignature;void load();});
   $effect(()=>{if(!settings&&asked&&dialog&&!dialog.open)dialog.showModal();});
   const estimate=(entry:Entry)=>{const seconds=analysisSeconds([{engine:entry.engine,recordings:entry.recordings,seconds:entry.seconds}]);return seconds==null?t('upTimeUnknown'):roughTime(seconds);};
   const reply=createTask(async(entry:Entry,answer:'redo'|'keep')=>{

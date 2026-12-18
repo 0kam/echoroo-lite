@@ -592,5 +592,23 @@ class ExploreCheck(unittest.TestCase):
         self.assertGreater(len(nodes), 1)
 
 
+class RollupJoinCheck(unittest.TestCase):
+    def test_time_range_keeps_the_rounded_match(self):
+        # `_first_answers` adds a range on the roll-up key's time to its ROUND match: the same pairs, at rounding edges too.
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        db.execute('CREATE TABLE segments(analysis_id INTEGER, start_s REAL)')
+        db.execute('CREATE TABLE rollups(analysis_id INTEGER, start_s REAL, PRIMARY KEY(analysis_id,start_s))')
+        starts = [0, 5, 0.0005, 0.0015, 0.0025, 1.2345, 1.2355, 3.0004999, 299.9995, 1e5 + 0.0005]
+        deltas = [-0.0011, -0.001, -0.0006, -0.0005, -0.0004999, -1e-9, 0, 1e-9, 0.0004999, 0.0005, 0.0006, 0.001, 0.0011]
+        db.executemany('INSERT INTO segments VALUES(1,?)', [(s,) for s in starts])
+        db.executemany('INSERT OR IGNORE INTO rollups VALUES(1,?)', [(s + d,) for s in starts for d in deltas])
+        pairs = lambda extra: db.execute(f'''SELECT s.start_s,u.start_s FROM segments s JOIN rollups u ON u.analysis_id=s.analysis_id
+            {extra} AND ROUND(u.start_s,3)=ROUND(s.start_s,3) ORDER BY 1,2''').fetchall()
+        before = pairs('')
+        self.assertGreater(len(before), len(starts))
+        self.assertEqual(pairs('AND u.start_s BETWEEN s.start_s-0.001 AND s.start_s+0.001'), before)
+
+
 if __name__ == '__main__':
     unittest.main()

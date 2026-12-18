@@ -357,7 +357,12 @@ def _score_rows(path, engine, count, allowed_labels=None):
     candidates = [[] for _ in range(count)]
     if not len(indices):
         return maximum, winners, candidates
-    names = [canonical_scientific_name(engine, labels[index]) for index in indices]
+    names = {}  # scientific names of the chosen classes only
+
+    def name(index):
+        if index not in names:
+            names[index] = canonical_scientific_name(engine, labels[indices[index]])
+        return names[index]
     for start in range(0, count, 256):
         block = values[start:start + 256]
         if key == 'logits':
@@ -370,7 +375,7 @@ def _score_rows(path, engine, count, allowed_labels=None):
         top = selected.argmax(axis=1)
         maximum[start:start + len(block)] = selected[np.arange(len(block)), top]
         for offset, index in enumerate(top, start):
-            winners[offset] = names[index]
+            winners[offset] = name(index)
         limit = min(3, len(indices))
         chosen = np.argpartition(-selected, limit - 1, axis=1)[:, :limit]
         scores = np.take_along_axis(selected, chosen, axis=1)
@@ -378,7 +383,7 @@ def _score_rows(path, engine, count, allowed_labels=None):
         chosen = np.take_along_axis(chosen, ordering, axis=1)
         scores = np.take_along_axis(scores, ordering, axis=1)
         for row in range(len(block)):
-            candidates[start + row] = [[names[index], round(float(score), 4)]
+            candidates[start + row] = [[name(index), round(float(score), 4)]
                 for index, score in zip(chosen[row], scores[row]) if score >= CANDIDATE_MIN]
     return maximum, winners, candidates
 
@@ -930,7 +935,8 @@ def _first_answers(db, run_id, lo, hi):
     # ponytail: reads every point of the group on each visit (the whole map at the top); keep it with the map if large sites make this slow.
     for row in db.execute('''SELECT p.candidates,a.engine,u.top_label,u.top_score,u.score FROM explore_points p
             JOIN segments s ON s.id=p.segment_id JOIN analyses a ON a.id=s.analysis_id
-            LEFT JOIN rollups u ON u.analysis_id=s.analysis_id AND ROUND(u.start_s,3)=ROUND(s.start_s,3)
+            LEFT JOIN rollups u ON u.analysis_id=s.analysis_id AND u.start_s BETWEEN s.start_s-0.001 AND s.start_s+0.001
+                AND ROUND(u.start_s,3)=ROUND(s.start_s,3)
             WHERE p.run_id=? AND p.position>=? AND p.position<? ORDER BY p.position''', (run_id, lo, hi)):
         if row['top_label'] is not None and (row['top_score'] >= SCORE_THRESHOLD or row['score'] >= AWAY_SCORE):
             answers.append(canonical_scientific_name(row['engine'], row['top_label']) or row['top_label'].partition('_')[0])

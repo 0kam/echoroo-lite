@@ -12,7 +12,7 @@ import test_sounds
 from labels import LATEST, no_bird, put, put_no_bird, ref, set_complete, take_back
 from reports import window_key
 from species import list_species, names_for, _kana
-from storage import CatalogError, connect
+from storage import CatalogError, connect, forget_answers
 
 PAGE = 50
 EXAMPLES = 5
@@ -192,7 +192,7 @@ def fix(root, body):
                 if other:
                     _heard(db, other, piece, {'instead_of': taxon})
             checks += refresh(root, db, taxon, *piece) + (refresh(root, db, other, *piece) if other else 0)
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return {'changed': len(rows), 'checks': checks}
 
 
@@ -246,7 +246,7 @@ def set_other(root, body):
             db.execute('DELETE FROM labels WHERE id=?', (now['id'],))
         from validation import refresh
         refresh(root, db, *piece)
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return others(root, body.dataset_id, body.recording_id, body.start_s, body.end_s, body.of)
 
 
@@ -278,7 +278,7 @@ def map_answer(root, body):
             else:
                 put(db, found[0], *sound_, body.verdict, 'sound_map', {'answer': True}, history=True)
             refresh(root, db, found[0], *sound_)
-        db.execute('DELETE FROM workflow_cache')
+        forget_answers(db)
     return sound(root, body.dataset_id, body.recording_id, body.start_s, body.end_s, blank=True)
 
 

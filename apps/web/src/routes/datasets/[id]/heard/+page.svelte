@@ -25,14 +25,18 @@
   // The opened row (`at`: its id), in which `row` is listened to or, with `fix`, put right; `bulk`: the ticked rows are put right.
   let open=$state<{at:number;row:HeardRecord;fix:boolean}|null>(null),bulk=$state(false),picking=$state<''|'other'|'add'>(''),plays=$state(0),play=$state(false);
   const filters=$derived(new URLSearchParams(Object.entries({species_id:species,verdict,screen,day,order}).filter(([,value])=>value)).toString());
-  async function load(){try{const current=filters;
-      const [counts,records]=await Promise.all([api<HeardSummary>(`/datasets/${id}/heard`),api<HeardList>(`/datasets/${id}/heard/records?${current}&limit=${shown}`)]);
-      if(current!==filters)return;
-      summary=counts;list=records;if(species&&!records.options.species.some(item=>item.id===species)){species='';return;}
+  // The counts change only with an answer; the list also with the filters. `more` adds the next rows after those shown.
+  const count=()=>api<HeardSummary>(`/datasets/${id}/heard`).then(value=>summary=value,e=>error=e instanceof Error?e.message:'unknown_error');
+  void count();
+  async function load(more=false){try{const current=filters,from=more&&list?list.rows.length:0;
+      const records=await api<HeardList>(`/datasets/${id}/heard/records?${current}&offset=${from}&limit=${from?PAGE:Math.min(shown,500)}`);
+      if(current!==filters||from!==(more&&list?list.rows.length:0))return;
+      if(from)records.rows=[...list!.rows,...records.rows];
+      list=records;if(species&&!records.options.species.some(item=>item.id===species)){species='';return;}
       selected=selected.filter(item=>records.rows.some(row=>row.id===item));if(!selected.length)bulk=false;
       if(open&&!records.rows.some(row=>row.id===open!.at))open=null;}
     catch(e){error=e instanceof Error?e.message:'unknown_error';}}
-  $effect(()=>{void filters;void shown;untrack(()=>{void load();});});
+  $effect(()=>{void filters;untrack(()=>{void load();});});
   const key=(row:{recording_id:number;start_s:number;end_s:number})=>`${row.recording_id}:${row.start_s}:${row.end_s}`;
   const time=(value:string)=>new Intl.DateTimeFormat(app.locale,{dateStyle:'medium',timeStyle:'medium',hourCycle:'h23',timeZone:list?.site.timezone}).format(new Date(value));
   const when=(value:string)=>new Intl.DateTimeFormat(app.locale,{dateStyle:'medium',timeStyle:'short',hourCycle:'h23'}).format(new Date(`${value.replace(' ','T')}Z`));
@@ -53,7 +57,7 @@
     api<HeardSound>(`/datasets/${id}/heard/sound?recording_id=${row.recording_id}&start_s=${row.start_s}&end_s=${row.end_s}`).then(value=>{if(open?.at===row.id)sound=value;},()=>{/* The choices still work. */});}
   // After an answer the panel closes; focus goes back to the row's "put right" button, or to the list's heading when the row left the list.
   async function done(message:string){const at=open?key(open.row):'';
-    saved=message;open=null;bulk=false;picking='';selected=[];await load();await tick();
+    saved=message;open=null;bulk=false;picking='';selected=[];await Promise.all([load(),count()]);await tick();
     (document.querySelector<HTMLElement>(`[data-sound="${at}"] .buttons button:last-child`)??document.getElementById('hd-list'))?.focus();}
   const fix=createTask(async(records:HeardRecord[],action:Verdict|'other'|'add'|'no_bird'|'delete',taxon:Taxon|null=null)=>{
     const result=await api<{changed:number;checks:number}>('/heard/fix',{dataset_id:id,ids:records.map(row=>row.id),action,species_id:taxon?.id??null});
@@ -129,9 +133,9 @@
           {/if}</div>{/if}
       </article>{:else}<p>{t(list.total||species||verdict||screen||day?'hdNoMatch':'hdEmpty')}</p>{/each}
       <p class="muted">{fill('hdShown',{total:list.total,n:list.rows.length})}
-        {#if list.rows.length<list.total}<Button onclick={()=>shown+=PAGE}>{fill('hdMore',{n:Math.min(PAGE,list.total-list.rows.length)})}</Button>{/if}</p>
+        {#if list.rows.length<list.total}<Button onclick={()=>{shown+=PAGE;void load(true);}}>{fill('hdMore',{n:Math.min(PAGE,list.total-list.rows.length)})}</Button>{/if}</p>
     </section>
-    <HeardTable datasetId={id} onchange={load}/>
+    <HeardTable datasetId={id} onchange={async()=>{await Promise.all([load(),count()]);}}/>
   {:else if !error}<p role="status"><Spinner/> {t('loading')}</p>{/if}
 </div>
 {#snippet choices(records:HeardRecord[])}{@const taxon=records[0].species}{@const name=taxonName(taxon)}{@const now=records.every(row=>row.verdict===records[0].verdict)?records[0].verdict:null}
