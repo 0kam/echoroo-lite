@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  type Preview={count:number;seconds:number;first:string|null;last:string|null;skipped:{path:string;code:string}[]};
+  type Preview={count:number;seconds:number;first:string|null;last:string|null;skipped:{path:string;code:string}[];no_seconds:number};
   // The folder check, kept across pages: coming back with the same folder, site and time zone shows it instead of starting again.
   let running:{key:string;promise:Promise<Preview>;done:boolean}|null=null;
 </script>
@@ -120,6 +120,7 @@
         {:else}
           {#if preview.count}<p><strong>{fill('uScanResult',{n:preview.count.toLocaleString(app.locale),duration:duration(preview.seconds)})}</strong></p>
             {#if estimate!=null}<p class="muted">{fill('analysisEstimate',{time:roughTime(estimate)})}</p>{/if}
+            {#if preview.no_seconds}<p>{fill('uNoSeconds',{n:preview.no_seconds.toLocaleString(app.locale)})}</p>{/if}
             {#if preview.first&&preview.last}<p>{fill('uScanRange',{first:localTime(preview.first),last:localTime(preview.last),zone:scanZone})}</p>{/if}
           {:else}<p><strong>{t(allRegistered?'uAllRegistered':'uNoSupportedAudio')}</strong></p><p>{t('uTryAnotherFolder')}</p>{/if}
           {#if preview.skipped.length&&!allRegistered}<details open={!preview.count}><summary>{fill('uSkippedFiles',{n:preview.skipped.length})}</summary>

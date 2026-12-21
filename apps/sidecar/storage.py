@@ -346,16 +346,27 @@ def monotonic_ids(root):
             raise CatalogError('catalog_migration_failed')
 
 
-# YYYYMMDD or YYYY-MM-DD, optional _ - T or space, then HHMMSS or HH-MM-SS.
-FILENAME_TIME = re.compile(r"(?<!\d)\d{4}(-?)\d{2}\1\d{2}[_\-T ]?\d{2}(-?)\d{2}\2\d{2}(?!\d)")
+# YYYYMMDD or YYYY-MM-DD, optional _ - T or space, then HHMMSS or HH-MM-SS; without seconds (HHMM, HH-MM) the
+# recording is taken to start at second 0.
+FILENAME_TIME = re.compile(r"(?<!\d)\d{4}(-?)\d{2}\1\d{2}[_\-T ]?\d{2}(-?)\d{2}(?:\2\d{2})?(?!\d)")
+
+
+def _stamp(path):
+    """The digits of the last date and time in the file name: 14 with seconds, 12 without; '' when there is none."""
+    matches = list(FILENAME_TIME.finditer(Path(path).stem))
+    return re.sub(r"\D", "", matches[-1][0]) if matches else ""
+
+
+def no_seconds(path):
+    return len(_stamp(path)) == 12
 
 
 def recording_time(path, zone_name):
-    matches = list(FILENAME_TIME.finditer(Path(path).stem))
-    if not matches:
+    stamp = _stamp(path)
+    if not stamp:
         raise CatalogError("filename_time")
     try:
-        naive = datetime.strptime(re.sub(r"\D", "", matches[-1][0]), "%Y%m%d%H%M%S")
+        naive = datetime.strptime(stamp.ljust(14, "0"), "%Y%m%d%H%M%S")
         zone = ZoneInfo(zone_name)
     except (ValueError, ZoneInfoNotFoundError):
         raise CatalogError("filename_time") from None
