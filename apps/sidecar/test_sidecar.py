@@ -17,7 +17,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from server import create_app
-from storage import SCHEMA_VERSION, CatalogError, connect, initialize, preview_folder, recording_time
+from storage import SCHEMA_VERSION, CatalogError, connect, initialize, no_seconds, preview_folder, recording_time
 from predictions import perch_candidates
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -270,7 +270,11 @@ class SidecarCheck(unittest.TestCase):
                      "REC_2024-08-08_06-00-00_001.wav", "2MA04037_20240808_060000_001.wav",
                      "site12_20240808_060000_A.flac", "20230101_000000_copy_20240808_060000.wav"]:
             self.assertEqual(recording_time(name, "Asia/Tokyo"), ("2024-08-08T06:00:00", "2024-08-07T21:00:00+00:00"), name)
-        for name in ["rec_20241308_060000.wav", "rec_120240808_060000.wav", "rec_2024080_060000.wav", "notime.wav"]:
+        for name in ["20240808_0600.wav", "2024-08-08_06-00.wav", "rec_202408080600_001.wav"]:
+            self.assertEqual(recording_time(name, "Asia/Tokyo"), ("2024-08-08T06:00:00", "2024-08-07T21:00:00+00:00"), name)
+            self.assertTrue(no_seconds(name), name)
+        self.assertFalse(no_seconds("20240808_060000.wav"))
+        for name in ["rec_20240808_06000.wav", "rec_20240808_0660.wav", "rec_20241308_060000.wav", "rec_120240808_060000.wav", "rec_2024080_060000.wav", "notime.wav"]:
             with self.assertRaisesRegex(CatalogError, "filename_time"):
                 recording_time(name, "Asia/Tokyo")
         for stamp, code in [("20241103_013000", "ambiguous_time"), ("20240310_023000", "nonexistent_time")]:
@@ -290,6 +294,7 @@ class SidecarCheck(unittest.TestCase):
                 body = dict(folder=str(folder), site_name="Test", dataset_name="August", timezone="Asia/Tokyo", latitude=35, longitude=138)
                 preview = client.post("/imports/preview", json=body).json()
                 self.assertEqual(preview["count"], 1)
+                self.assertEqual(preview["no_seconds"], 0)
                 self.assertEqual(preview["first"], preview["last"])
                 # The folder can be checked before the site is named.
                 self.assertEqual(client.post("/imports/preview", json={"folder": str(folder), "timezone": "Asia/Tokyo"}).json()["count"], 1)

@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from storage import SCHEMA_VERSION, CatalogError, checked_source, connect, initialize, preview_folder
+from storage import SCHEMA_VERSION, CatalogError, checked_source, connect, initialize, no_seconds, preview_folder
 from species import decorate_candidates, initialize_species, list_species, save_species
 import models as model_registry
 from models import Engine, SpeciesEngine, ValidationEngine
@@ -1194,7 +1194,8 @@ def create_app(root, models, token):
             records, skipped = inspect(body, operation_cancel)
             starts = [r[3] for r in records]
             return {"count": len(records), "seconds": sum(r[4] for r in records),
-                    "first": min(starts, default=None), "last": max(starts, default=None), "skipped": skipped}
+                    "first": min(starts, default=None), "last": max(starts, default=None), "skipped": skipped,
+                    "no_seconds": sum(no_seconds(r[0]) for r in records)}
 
     @app.post("/imports")
     def import_folder(body: ImportRequest):
