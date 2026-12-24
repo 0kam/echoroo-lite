@@ -373,7 +373,9 @@ class GrowWithoutSearchCheck(unittest.TestCase):
             self.assertEqual(presence()['status'], 'unchecked')
 
     def test_builtin_batches_materials_and_rebuild(self):
-        with site() as (root, client, species):
+        # The check draws its sounds at random; about one draw in twenty leaves this small site without the
+        # answers the steps below need, so the draw is fixed.
+        with site() as (root, client, species), patch('validation.secrets.randbits', return_value=1):
             sid = species['id']
             no_tests(root, sid)
             dates = {'start_date': '2024-08-01', 'end_date': '2024-08-06'}
