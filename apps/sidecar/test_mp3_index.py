@@ -45,6 +45,27 @@ class Mp3IndexCheck(unittest.TestCase):
                 with mock.patch.object(audio, "_mp3_scan", side_effect=AssertionError):
                     self.assertIsNotNone(audio._mp3_index(str(path), stat.st_size, stat.st_mtime_ns))
 
+    def test_a_stereo_file_without_a_length_is_read_to_its_end(self):
+        # Recorders write MP3 without a tag frame; its length is then estimated when the file is opened.
+        for indexed in (True, False):
+            with tempfile.TemporaryDirectory() as temp, mock.patch.object(audio, "index_dir", None):
+                path, rate = Path(temp) / "recorder.mp3", 44100
+                sf.write(path, np.random.default_rng(2).normal(0, .1, (rate * 25, 2)).astype("float32"), rate,
+                         bitrate_mode="CONSTANT", compression_level=.5)
+                tagged = path.read_bytes()
+                path.write_bytes(tagged[audio._mp3_frame(tagged, 0)[0]:])  # the first frame is the tag
+                whole, _ = sf.read(path, dtype="float32", always_2d=True)
+                self.assertNotEqual(sf.info(path).frames, len(whole))
+                audio._mp3_index.cache_clear()
+                with mock.patch.object(audio, "_mp3_scan", (lambda data: None) if not indexed else audio._mp3_scan):
+                    samples, _, channels = audio.read_samples(path)
+                    self.assertEqual((len(samples), channels), (len(whole), 2))
+                    self.assertLess(np.abs(samples - whole[:, 0]).max(), 1e-6)
+                    # The seekable WAV made for playback has the promised length, silent past the end of the sound.
+                    size, chunks = audio.playback_wav(path)
+                    self.assertEqual(sum(len(piece) for piece in chunks(size - 400000, size)), 400000)
+                audio._mp3_index.cache_clear()
+
     def test_a_file_that_is_not_plain_frames_keeps_the_slow_read(self):
         with tempfile.TemporaryDirectory() as temp, mock.patch.object(audio, "index_dir", None):
             path, rate = Path(temp) / "odd.mp3", 32000

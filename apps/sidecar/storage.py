@@ -1,14 +1,18 @@
 """Local catalog. Source audio is referenced, never modified."""
 import json
+import os
 import re
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import numpy as np
 import soundfile as sf
 import sqlite_vec
 
@@ -320,6 +324,40 @@ def columns(db, table):
     return {row['name']: row['notnull'] for row in db.execute(f'PRAGMA table_info({table})')}
 
 
+def stored_vectors(db, ids):
+    """The embeddings of these segments in the given order, or None when they have to be read through `vectors`.
+
+    vec0 looks every row up on its own, which is most of a search's time on a large site; its shadow tables hold
+    the same vectors in chunks. Those tables are sqlite-vec internals, so a few rows must first match vec0's own
+    answer. Callers read inside one transaction: a write in between could move a vector.
+    """
+    if not (ids and {'rowid', 'chunk_id', 'chunk_offset'} <= columns(db, 'vectors_rowids').keys()
+            and {'rowid', 'vectors'} <= columns(db, 'vectors_vector_chunks00').keys()):
+        return None
+
+    def read(places):
+        current = None
+        for chunk_id, offset in places:
+            if chunk_id != current:  # segment ids grow with the chunks, so keeping one 6 MiB chunk is enough
+                blob = db.execute('SELECT vectors FROM vectors_vector_chunks00 WHERE rowid=?', (int(chunk_id),)).fetchone()[0]
+                current, chunk = chunk_id, np.frombuffer(blob, dtype='<f4').reshape(-1, 1536)
+            yield chunk[offset]
+
+    try:
+        found = db.execute('''SELECT v.chunk_id,v.chunk_offset FROM json_each(?) j
+            JOIN vectors_rowids v ON v.rowid=j.value ORDER BY j.key''', (json.dumps(ids),))
+        places = np.fromiter((value for row in found for value in row), dtype=np.int64).reshape(-1, 2)
+        if len(places) != len(ids):
+            return None
+        sample = np.linspace(0, len(ids) - 1, 5, dtype=int)
+        for index, vector in zip(sample, read(places[sample])):
+            if vector.tobytes() != db.execute('SELECT embedding FROM vectors WHERE rowid=?', (ids[index],)).fetchone()[0]:
+                return None
+    except (sqlite3.Error, TypeError, ValueError, IndexError):
+        return None
+    return read(places)
+
+
 def monotonic_ids(root):
     """Upgrade ordinary row IDs once so deleted links can never target a later import."""
     tables = ('sites', 'datasets', 'recordings', 'jobs', 'analyses', 'candidates', 'segments',
@@ -408,16 +446,14 @@ def preview_folder(root, folder, zone, cancel=None, progress=None, kept=None):
     with connect(root) as db:
         known = {r[0] for r in db.execute("SELECT path FROM recordings")}
     records, skipped, paths = [], [], []
-    for path in sorted(folder.rglob("*")):
+    # The folders' own listings say which names are files: asking about each one is a round trip over a network.
+    for parent, _, names in os.walk(folder, followlinks=True):
         if cancel and cancel.is_set():
             raise CatalogError('cancelled')
-        if path.suffix.lower() in {".wav", ".flac", ".mp3"} and path.is_file():
-            paths.append(path)
-    for done, path in enumerate(paths):
-        if cancel and cancel.is_set():
-            raise CatalogError('cancelled')
-        if progress:
-            progress(done, len(paths))
+        paths += [Path(parent, name) for name in names if os.path.splitext(name)[1].lower() in {".wav", ".flac", ".mp3"}]
+    paths.sort()
+
+    def look(path):
         path = path.resolve()
         try:
             if str(path) in known:
@@ -429,10 +465,29 @@ def preview_folder(root, folder, zone, cancel=None, progress=None, kept=None):
                     row = row if (stat.st_size, stat.st_mtime_ns) == row[6:8] else None
                 except OSError:
                     row = None
-            records.append(row or inspect_audio(path, zone))
-            known.add(str(path))
+            return path, row or inspect_audio(path, zone), None
         except CatalogError as error:
-            skipped.append({"path": str(path), "code": str(error)})
+            return path, None, str(error)
+
+    # Several files at a time: reading one file's header over a network is mostly waiting for the answers.
+    pool, seen = ThreadPoolExecutor(8), set()
+    try:
+        if progress:
+            progress(0, len(paths))
+        for done, (path, row, code) in enumerate(pool.map(look, paths), 1):
+            if cancel and cancel.is_set():
+                raise CatalogError('cancelled')
+            if progress:
+                progress(done, len(paths))
+            if row is not None and str(path) in seen:
+                row, code = None, "duplicate"  # one file reached by two names
+            if row is None:
+                skipped.append({"path": str(path), "code": code})
+            else:
+                records.append(row)
+                seen.add(str(path))
+    finally:
+        pool.shutdown(cancel_futures=True)
     return records, skipped
 
 
@@ -445,6 +500,27 @@ def checked_source(row):
     if (stat.st_size, stat.st_mtime_ns) != (row["size"], row["mtime_ns"]):
         raise CatalogError("source_changed")
     return path
+
+
+def check_sources(rows):
+    """`checked_source` for many recordings. Each folder is listed once, which over a network takes far fewer
+    round trips than asking about every file; a file its listing does not confirm is asked about itself."""
+    listed = {}
+    for row in rows:
+        folder, name = os.path.split(row["path"])
+        if folder not in listed:
+            try:
+                with os.scandir(folder) as entries:
+                    listed[folder] = {entry.name: entry for entry in entries}
+            except OSError:
+                listed[folder] = {}
+        try:
+            stat = listed[folder][name].stat()
+            if (stat.st_size, stat.st_mtime_ns) == (row["size"], row["mtime_ns"]):
+                continue
+        except (KeyError, OSError):
+            pass
+        checked_source(row)
 
 
 # Read pages repeat a file check only when result_revision changed or this many seconds passed; failures are never kept.
@@ -463,6 +539,39 @@ def checked_recently(key, revision):
 
 def remember_check(key, revision, started, found=True):
     _file_checks[key] = (started, revision, found)
+
+
+_file_check_lock = threading.Lock()
+_file_checking = set()
+
+
+def check_files(key, revision, check):
+    """Run `check()`, which raises when a file is missing or changed, unless it passed under `key` for this
+    `revision`. A pass older than FILE_CHECK_S is repeated in the background while the caller goes on: over a
+    network, looking at thousands of files takes seconds. A repeat that fails forgets the pass, so the next
+    caller looks, and fails, itself."""
+    def run():
+        started = time.monotonic()
+        check()
+        _file_checks[key] = (started, revision, True)
+
+    def repeat():
+        try:
+            run()
+        except Exception:
+            _file_checks.pop(key, None)
+        finally:
+            _file_checking.discard(key)
+
+    seen = _file_checks.get(key)
+    if not (seen and seen[1] == revision):
+        with _file_check_lock:  # a page asks several things at once: one look serves them all
+            seen = _file_checks.get(key)
+            if not (seen and seen[1] == revision):
+                run()
+    elif time.monotonic() - seen[0] >= FILE_CHECK_S and key not in _file_checking:
+        _file_checking.add(key)
+        threading.Thread(target=repeat, daemon=True).start()
 
 
 def forget_answers(db):

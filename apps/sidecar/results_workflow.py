@@ -1,7 +1,6 @@
 """Read-only result views; only exports freeze reports into permanent history."""
 import hashlib
 import json
-import time
 import zlib
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -11,18 +10,18 @@ from reports import detection, options, snapshot_view
 from region import model_key as geo_model_key, predict_species, week_number
 from models import default_threshold, enabled_engines, selected_engines, main_identity, main_engine, model_identity
 from species import canonical_scientific_name, names_for
-from storage import CatalogError, checked_recently, checked_source, connect, remember_check
+from storage import CatalogError, check_files, check_sources, connect
 
 
 def fingerprint(root, dataset_id):
     with connect(root) as db:
         revision = db.execute('SELECT version FROM result_revision WHERE id=1').fetchone()[0]
-        key = (str(root), 'sources', dataset_id)
-        if not checked_recently(key, revision):
-            started = time.monotonic()
-            for record in db.execute('SELECT * FROM site_recordings WHERE scope_id=?', (dataset_id,)):
-                checked_source(record)
-            remember_check(key, revision, started)
+
+    def check():
+        with connect(root) as db:
+            rows = db.execute('SELECT path,size,mtime_ns FROM site_recordings WHERE scope_id=?', (dataset_id,)).fetchall()
+        check_sources(rows)
+    check_files((str(root), 'sources', dataset_id), revision, check)
     return cached_fingerprint(root, dataset_id, revision)
 
 
