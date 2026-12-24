@@ -82,8 +82,13 @@ def _mp3_frame(data, at):
 
 
 def _mp3_decode(fetch, index, start, stop):
-    """Frames [start, stop) as a (frames, channels) block, from the bytes `fetch(first, last)` returns; None if short."""
-    marks, samples, skip, head, frames = index  # marks[i] is frame i * MP3_STEP; the last one is the end of the sound
+    """Frames [start, stop) as a (frames, channels) block, from the bytes `fetch(first, last)` returns. It is cut
+    at the end of the sound; None when the decoder gave less than that."""
+    marks, samples, skip, head, frames, total = index  # marks[i] is frame i * MP3_STEP; the last one is the end of the sound
+    # A file without a length in its header is opened with an estimated length; the sound ends where it ends.
+    stop = min(stop, total)
+    if stop <= start:
+        return np.zeros((0, 1 if head[3] >> 6 == 3 else 2), np.float32)
     first = max(0, ((start + skip) // samples - MP3_WARM) // MP3_STEP)
     last = min(len(marks) - 1, -(-((stop + skip) // samples + 2) // MP3_STEP))
     # A leading tag frame tells the decoder how many frames follow; otherwise it guesses from the first frame's
@@ -105,10 +110,10 @@ def _mp3_decode(fetch, index, start, stop):
 
 def _mp3_scan(data):
     """The seek index of a whole MP3 file: (byte offsets of every MP3_STEP-th frame and of the end, samples per
-    frame, samples the decoder cuts at the start, header for a tag frame, frames); None when the file is not
-    plain frames."""
+    frame, samples the decoder cuts at the start, header for a tag frame, frames, samples the decoder gives in
+    all); None when the file is not plain frames."""
     at = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) if data[:3] == b"ID3" else 0
-    marks, samples, skip, count, head = [], 0, 0, 0, None
+    marks, samples, skip, cut, count, head = [], 0, 0, 0, 0, None
     while (frame := _mp3_frame(data, at)) and at + frame[0] <= len(data):
         size, per, tag = frame
         if head is None:
@@ -116,12 +121,14 @@ def _mp3_scan(data):
             # No checksum, 128 (MPEG-1) or 80 kbit/s: room for the tag whatever the sound's bitrate is.
             head = bytes((0xFF, data[at + 1] | 1, 0x90 | data[at + 2] & 0x0C, data[at + 3]))
             if data[at + tag:at + tag + 4] in (b"Xing", b"Info"):
-                # The tag frame holds no sound. A LAME extension after its fields makes the decoder cut the
-                # encoder delay and its own 529 samples from the start.
+                # The tag frame holds no sound, and after it the decoder cuts its own 529 samples from the start.
+                # A LAME extension after the tag's fields adds the encoder's delay there and its padding at the end.
                 flags = data[at + tag + 7]
                 lame = at + tag + 8 + 4 * (flags & 1) + 2 * (flags & 2) + 25 * (flags & 4) + (flags & 8) // 2
+                delay = padding = 0
                 if lame + 24 <= at + size and any(data[lame:lame + 9]):
-                    skip = (data[lame + 21] << 4 | data[lame + 22] >> 4) + 529
+                    delay, padding = data[lame + 21] << 4 | data[lame + 22] >> 4, (data[lame + 22] & 15) << 8 | data[lame + 23]
+                skip, cut = delay + 529, delay + max(padding, 529)
                 at += size
                 continue
         elif per != samples:
@@ -134,7 +141,7 @@ def _mp3_scan(data):
     # after anything else and find frames this index does not know.
     if not count or not (data[at:at + 3] == b"TAG" or len(data) - at < 1500):
         return None
-    return np.array(marks + [at], dtype=np.int64), samples, skip, head, count
+    return np.array(marks + [at], dtype=np.int64), samples, skip, head, count, count * samples - cut
 
 
 @lru_cache(maxsize=256)
@@ -147,7 +154,7 @@ def _mp3_index(path, size, mtime_ns):
             with np.load(kept) as saved:
                 if tuple(saved["source"]) == (size, mtime_ns):
                     return (saved["marks"], int(saved["samples"]), int(saved["skip"]), saved["head"].tobytes(),
-                            int(saved["frames"])) if len(saved["marks"]) else None
+                            int(saved["frames"]), int(saved["total"])) if len(saved["marks"]) else None
         except (OSError, ValueError, KeyError):
             pass
     index = None
@@ -175,9 +182,9 @@ def _mp3_index(path, size, mtime_ns):
         try:
             kept.parent.mkdir(parents=True, exist_ok=True)
             temporary = kept.with_suffix(f".{os.getpid()}.tmp.npz")
-            marks, samples, skip, head, frames = index or (np.zeros(0, np.int64), 0, 0, b"", 0)
+            marks, samples, skip, head, frames, total = index or (np.zeros(0, np.int64), 0, 0, b"", 0, 0)
             np.savez(temporary, source=np.array([size, mtime_ns], np.int64), marks=marks, samples=samples, skip=skip,
-                     head=np.frombuffer(head, np.uint8), frames=frames)
+                     head=np.frombuffer(head, np.uint8), frames=frames, total=total)
             os.replace(temporary, kept)
         except OSError:
             pass  # a full or read-only data disk: the index still serves this run
@@ -211,6 +218,8 @@ def _channel_blocks(sound, first, last):
             begin = max(0, start - 2 * sound.samplerate)
             block = _mp3_read(sound.name, begin, min(start + size, last))
             yield block[max(start, first) - begin:, 0]
+            if len(block) < min(start + size, last) - begin:
+                return  # the sound ended before the length the file was opened with
     else:
         sound.seek(first)
         for start in range(first, last, 16384):
@@ -240,7 +249,10 @@ def read_samples(path, start=0, stop=None, *, reference=False):
                 samples[offset:offset + len(block)] = block
                 offset += len(block)
             if offset != len(samples):
-                raise CatalogError("unreadable_audio")
+                # An MP3 without a length in its header is opened with an estimate, and can end a little earlier.
+                if sound.format != "MP3" or not offset:
+                    raise CatalogError("unreadable_audio")
+                samples = samples[:offset]
         return samples, sound.samplerate, sound.channels
 
 
@@ -275,6 +287,8 @@ def playback_wav(path):
                 yield data
                 remaining -= len(data)
                 skip = 0
+        # Silence up to the promised length where an MP3 ends before its estimated length.
+        yield bytes(remaining)
 
     return len(header) + size, chunks
 
