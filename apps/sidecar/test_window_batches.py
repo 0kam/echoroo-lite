@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import numpy as np
 
+import storage
+
 from reports import classification_batches, classification_species_windows
 
 
@@ -72,8 +74,12 @@ class RevisionCheck(unittest.TestCase):
                     db.execute('UPDATE sites SET latitude=36 WHERE id=1')
                 self.assertNotEqual(fingerprint(root, 1), before)
                 path.write_bytes(b'changed audio')
-                # Read pages look at the files again after 30 seconds (or a catalogue change).
-                with patch('time.monotonic', return_value=time.monotonic() + 31), self.assertRaises(CatalogError):
+                # Read pages look at the files again after 30 seconds (or a catalogue change), behind the page.
+                with patch('time.monotonic', return_value=time.monotonic() + 31):
+                    fingerprint(root, 1)
+                    while storage._file_checking:
+                        time.sleep(.01)
+                with self.assertRaises(CatalogError):
                     fingerprint(root, 1)
 
 

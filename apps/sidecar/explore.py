@@ -3,6 +3,7 @@ import hashlib
 from collections import Counter
 from functools import lru_cache
 import heapq
+from itertools import islice
 import json
 import shutil
 import struct
@@ -19,7 +20,7 @@ from scipy.cluster.vq import ClusterError, kmeans2, vq
 from models import main_identity, window_s
 from search import compatible_analyses
 from species import canonical_scientific_name
-from storage import CatalogError, checked_source, connect
+from storage import CatalogError, checked_source, connect, stored_vectors
 
 
 EMBEDDING_DIMS = 1536
@@ -121,20 +122,24 @@ def _stream_vectors(root, analyses, matrix, segment_ids, cancel, report):
     encoded = json.dumps(analysis_ids)
     written = 0
     with connect(root) as db:
-        cursor = db.execute('''SELECT s.id,s.analysis_id,v.embedding FROM segments s
+        db.execute('BEGIN')  # every read below sees the same catalogue
+        current = [r[0] for r in db.execute('''SELECT id FROM segments
+            WHERE analysis_id IN (SELECT value FROM json_each(?)) ORDER BY analysis_id,start_s,id''', (encoded,))]
+        stored = stored_vectors(db, current)
+        source = zip(current, stored) if stored is not None else (
+            (r['id'], np.frombuffer(r['embedding'], dtype='<f4')) for r in db.execute('''SELECT s.id,v.embedding FROM segments s
             JOIN vectors v ON v.rowid=s.id
             WHERE s.analysis_id IN (SELECT value FROM json_each(?))
-            ORDER BY s.analysis_id,s.start_s,s.id''', (encoded,))
-        while rows := cursor.fetchmany(VECTOR_BATCH):
+            ORDER BY s.analysis_id,s.start_s,s.id''', (encoded,)))
+        while rows := list(islice(source, VECTOR_BATCH)):
             _check_cancel(cancel)
             batch = np.empty((len(rows), EMBEDDING_DIMS), dtype='<f4')
             ids = np.empty(len(rows), dtype='<i8')
-            for offset, row in enumerate(rows):
-                vector = np.frombuffer(row['embedding'], dtype='<f4')
+            for offset, (segment_id, vector) in enumerate(rows):
                 if len(vector) != EMBEDDING_DIMS or not np.isfinite(vector).all():
                     raise CatalogError('invalid_vectors')
                 batch[offset] = vector
-                ids[offset] = row['id']
+                ids[offset] = segment_id
             matrix.write(batch)
             segment_ids.write(ids)
             written += len(rows)

@@ -63,6 +63,7 @@ class WorkflowCheck(unittest.TestCase):
 
     def test_read_pages_check_files_again_after_30_seconds_or_a_change(self):
         import time
+        import storage
         from results_workflow import fingerprint
         from storage import CatalogError
         with tempfile.TemporaryDirectory() as temp:
@@ -71,17 +72,43 @@ class WorkflowCheck(unittest.TestCase):
             with TestClient(create_app(root,root,'test'),headers={'Authorization':'Bearer test'}) as client:
                 client.post('/imports',json=dict(folder=str(root),site_name='Site',dataset_name='Data',timezone='Asia/Tokyo',latitude=35,longitude=138))
             later=lambda: patch('time.monotonic',return_value=time.monotonic()+31)
+            def settled():
+                while storage._file_checking: time.sleep(.01)
             fingerprint(root,1)
             hidden=audio.rename(root/'hidden.wav')
-            with patch('results_workflow.checked_source') as check:
+            with patch('results_workflow.check_sources') as check:
                 fingerprint(root,1)  # same revision within 30 s: no file is looked at
                 check.assert_not_called()
-            with later(), self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)
+            with later():
+                fingerprint(root,1); settled()  # after 30 s the page is not kept waiting: the files are looked at behind it
+            with self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)  # that look failed, so this call looks itself
             with self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)  # a failure is not kept
             hidden.rename(audio); fingerprint(root,1)
+            with later(), patch('results_workflow.check_sources',wraps=storage.check_sources) as check:
+                fingerprint(root,1); fingerprint(root,1); settled()
+                self.assertEqual(check.call_count,1)  # one look behind however many pages ask
+            fingerprint(root,1)
             audio.rename(hidden)
             with connect(root) as db: db.execute("UPDATE sites SET name='Renamed'")
             with self.assertRaisesRegex(CatalogError,'source_missing'): fingerprint(root,1)  # a change checks at once
+
+    def test_many_files_are_checked_from_one_listing_of_each_folder(self):
+        import os
+        from storage import CatalogError, check_sources
+        with tempfile.TemporaryDirectory() as temp:
+            rows=[]
+            for name in ('a.wav','b.wav','sub/c.wav'):
+                path=Path(temp)/name; path.parent.mkdir(exist_ok=True); path.write_bytes(name.encode()*3)
+                stat=path.stat(); rows.append({'path':str(path),'size':stat.st_size,'mtime_ns':stat.st_mtime_ns})
+            with patch('storage.checked_source') as single, patch('os.scandir',wraps=os.scandir) as listing:
+                check_sources(rows)
+                single.assert_not_called(); self.assertEqual(listing.call_count,2)
+            Path(rows[1]['path']).write_bytes(b'longer than before')
+            with self.assertRaisesRegex(CatalogError,'source_changed'): check_sources(rows)
+            Path(rows[1]['path']).unlink()
+            with self.assertRaisesRegex(CatalogError,'source_missing'): check_sources(rows)
+            with self.assertRaisesRegex(CatalogError,'source_missing'):
+                check_sources([{'path':str(Path(temp)/'gone'/'d.wav'),'size':1,'mtime_ns':1}])
 
     @patch('results_workflow.predict_species', return_value=frozenset({'Horornis diphone'}))
     def test_region_status_uses_geo_for_all_payloads_without_birdnet(self, predict):

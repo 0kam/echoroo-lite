@@ -244,14 +244,16 @@ class SidecarCheck(unittest.TestCase):
                 sf.write(folder / f"20240808_06000{second}.wav", np.zeros(1000), 1000)
             body = dict(folder=str(folder), site_name="Test", dataset_name="Test", timezone="Asia/Tokyo", latitude=35, longitude=138)
             with TestClient(create_app(root / "data", root, "test"), headers={"Authorization": "Bearer test"}) as client:
-                seen = []
+                seen, one = [], threading.Lock()
                 inspect = storage.inspect_audio
                 def watched(path, zone):
-                    seen.append(client.get("/catalog").json()["scan"])  # answers while the scan holds the lock
+                    with one:  # the files are read several at a time
+                        seen.append(client.get("/catalog").json()["scan"])  # answers while the scan holds the lock
                     return inspect(path, zone)
                 with patch("storage.inspect_audio", side_effect=watched):
                     self.assertEqual(client.post("/imports/preview", json=body).json()["count"], 4)
-                self.assertEqual(seen, [{"done": done, "total": 4} for done in range(4)])
+                self.assertEqual([scan["total"] for scan in seen], [4] * 4)
+                self.assertTrue(all(0 <= scan["done"] <= 4 for scan in seen))
                 self.assertIsNone(client.get("/catalog").json()["scan"])
                 # Registering right after: only a changed or new file is read again; a removed one is left out.
                 sf.write(folder / "20240808_060001.wav", np.zeros(3000), 1000)

@@ -11,7 +11,7 @@ from pathlib import Path
 from audio import source
 from search import search_context, query_embeddings
 from species import names_for
-from storage import CatalogError, checked_source, connect, forget_answers
+from storage import CatalogError, checked_source, connect, forget_answers, stored_vectors
 
 
 def site_run(db, site_id, species_id):
@@ -67,14 +67,16 @@ def create_run(root, models, body, cancel=None):
                     'analysis_ids': [r['analysis_id'] for r in compatible], **coverage}
         run_id = db.execute('INSERT INTO search_runs(dataset_id,species_id,snapshot) VALUES(?,?,?)',
                             (body.dataset_id, body.species_id, json.dumps(snapshot, ensure_ascii=False))).lastrowid
-        rows = db.execute('''SELECT s.*, r.path, v.embedding FROM segments s
-            JOIN vectors v ON v.rowid=s.id JOIN analyses a ON a.id=s.analysis_id
+        stored = stored_vectors(db, [r[0] for r in db.execute('SELECT id FROM segments WHERE analysis_id IN target_analyses ORDER BY id')])
+        embedding, join = (', v.embedding', 'JOIN vectors v ON v.rowid=s.id') if stored is None else ('', '')
+        rows = db.execute(f'''SELECT s.*, r.path{embedding} FROM segments s
+            {join} JOIN analyses a ON a.id=s.analysis_id
             JOIN recordings r ON r.id=a.recording_id WHERE s.analysis_id IN target_analyses ORDER BY s.id''')
         # ponytail: scan in 256-vector blocks; add a partitioned vector index if annual-scale search needs it.
         while batch := rows.fetchmany(256):
             if cancel and cancel.is_set():
                 raise CatalogError('cancelled')
-            matrix = np.stack([np.frombuffer(r['embedding'], dtype='<f4') for r in batch])
+            matrix = np.stack([np.frombuffer(r['embedding'], dtype='<f4') if stored is None else next(stored) for r in batch])
             norms = np.linalg.norm(matrix, axis=1, keepdims=True)
             if not np.isfinite(matrix).all() or np.any(norms == 0):
                 raise CatalogError('invalid_scores')

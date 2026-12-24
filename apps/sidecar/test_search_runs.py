@@ -17,11 +17,33 @@ from fastapi.testclient import TestClient
 
 from server import SearchRunRequest, create_app
 from search_runs import create_run, top_hits
-from storage import CatalogError, connect
+from storage import CatalogError, connect, initialize, stored_vectors
 from xeno_canto import XCRedirect, download
 
 
 class EvidenceCheck(unittest.TestCase):
+    def test_stored_vectors_match_vec0(self):
+        with tempfile.TemporaryDirectory() as temp:
+            initialize(temp)
+            rng = np.random.default_rng(1)
+            def add(db, ids):
+                db.executemany('INSERT INTO vectors(rowid,embedding) VALUES(?,?)',
+                               ((i, rng.normal(size=1536).astype('<f4').tobytes()) for i in ids))
+            with connect(temp) as db:
+                add(db, range(1, 2501))
+                db.execute('DELETE FROM vectors WHERE rowid%7=0 OR rowid BETWEEN 1000 AND 1100 OR rowid>2450')
+                add(db, range(3000, 3100))  # takes the freed slots of the last chunk
+            with connect(temp) as db:
+                ids = [r[0] for r in db.execute('SELECT rowid FROM vectors ORDER BY rowid')]
+                self.assertEqual(db.execute('SELECT COUNT(DISTINCT chunk_id) FROM vectors_rowids').fetchone()[0], 3)
+                expected = [db.execute('SELECT embedding FROM vectors WHERE rowid=?', (i,)).fetchone()[0] for i in ids]
+                self.assertEqual([v.tobytes() for v in stored_vectors(db, ids)], expected)
+                self.assertIsNone(stored_vectors(db, [*ids, 7]))  # a deleted row has no vector
+                class Shifted:  # a layout that puts each vector one slot further on
+                    def execute(self, sql, *args):
+                        return db.execute(sql.replace('v.chunk_offset', '(v.chunk_offset+1)%1024'), *args)
+                self.assertIsNone(stored_vectors(Shifted(), ids))
+
     def test_local_recording_dates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -103,7 +125,21 @@ class EvidenceCheck(unittest.TestCase):
                         patch('search_runs.connect', traced_connect):
                     response = client.post('/search-runs', json=body)
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(sum('JOIN vectors v' in sql for sql in statements), 1)
+                chunk_reads = lambda: sum('SELECT vectors FROM' in sql for sql in statements)
+                sql_reads = lambda: sum('JOIN vectors v ' in sql for sql in statements)
+                self.assertEqual((chunk_reads(), sql_reads()), (2, 0))  # The layout check, then one pass for all references.
+                saved = 'SELECT segment_id,similarity,reference_index,query_window FROM search_hits ORDER BY rowid'
+                with connect(root) as db:
+                    fast = [tuple(r) for r in db.execute(saved)]
+                # When the vec0 layout is not the known one, the same search reads through `vectors` and finds the same.
+                statements.clear()
+                with patch('search_runs.load_perch', return_value=(Session(), 'model')), \
+                        patch('search_runs.connect', traced_connect), patch('storage.columns', return_value={}):
+                    response = client.post('/search-runs', json={**body, 'replace': True})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual((chunk_reads(), sql_reads()), (0, 1))
+                with connect(root) as db:
+                    self.assertEqual([tuple(r) for r in db.execute(saved)], fast)
                 run = response.json()
                 with connect(root) as db:
                     hits = top_hits(db, run['id'], 100)
