@@ -378,6 +378,8 @@ class QuizEnabledRequest(BaseModel):
 
 def create_app(root, models, token):
     model_registry.configure_birdnet(models)
+    import audio
+    audio.index_dir = Path(root) / "mp3-index"
     # Why the catalog cannot be opened, or None. Data made by a newer app needs an app update, never a deletion.
     incompatible = None
     if initialize(root):
