@@ -6,6 +6,7 @@ import json
 import math
 import os
 import struct
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -63,6 +64,7 @@ MP3_BITRATES = {True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 2
                 False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
 MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
 index_dir = None  # set by the server; without it an index lasts only as long as the process
+_mp3_lock = threading.Lock()
 
 
 def _mp3_frame(data, at):
@@ -170,12 +172,15 @@ def _mp3_index(path, size, mtime_ns):
             except (RuntimeError, OSError):
                 index = None
     if kept:
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        temporary = kept.with_suffix(f".{os.getpid()}.tmp.npz")
-        marks, samples, skip, head, frames = index or (np.zeros(0, np.int64), 0, 0, b"", 0)
-        np.savez(temporary, source=np.array([size, mtime_ns], np.int64), marks=marks, samples=samples, skip=skip,
-                 head=np.frombuffer(head, np.uint8), frames=frames)
-        os.replace(temporary, kept)
+        try:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            temporary = kept.with_suffix(f".{os.getpid()}.tmp.npz")
+            marks, samples, skip, head, frames = index or (np.zeros(0, np.int64), 0, 0, b"", 0)
+            np.savez(temporary, source=np.array([size, mtime_ns], np.int64), marks=marks, samples=samples, skip=skip,
+                     head=np.frombuffer(head, np.uint8), frames=frames)
+            os.replace(temporary, kept)
+        except OSError:
+            pass  # a full or read-only data disk: the index still serves this run
     return index
 
 
@@ -183,7 +188,9 @@ def _mp3_read(path, start, stop):
     """Frames [start, stop) of an MP3 as a (frames, channels) block, without reading the file up to `start`."""
     path = str(path)
     stat = os.stat(path)
-    index = _mp3_index(path, stat.st_size, stat.st_mtime_ns)
+    # One at a time: a page asks for several clips of one file at once, and each would read the whole file.
+    with _mp3_lock:
+        index = _mp3_index(path, stat.st_size, stat.st_mtime_ns)
     if index:
         def fetch(first, last):
             with open(path, "rb") as file:
