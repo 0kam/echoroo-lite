@@ -1,8 +1,12 @@
 """Bounded audio reads and display spectrograms for recordings and reference clips."""
 import base64
+import hashlib
+import io
 import json
 import math
+import os
 import struct
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -50,6 +54,147 @@ def resample(audio, rate):
     return resample_poly(audio, 32000 // gcd, rate // gcd)
 
 
+# A decoder can only find a place in an MP3 by reading every frame before it, which on a network disk means
+# reading the file from its start for every clip. The byte offset of every MP3_STEP-th frame is therefore kept
+# (once per file, in `index_dir`), and a clip is decoded from the nearest kept frame, MP3_WARM frames early so
+# that the bit reservoir and the overlap with the previous frame are filled before the wanted samples.
+MP3_STEP, MP3_WARM = 64, 40
+MP3_BITRATES = {True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+                False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)}
+MP3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+index_dir = None  # set by the server; without it an index lasts only as long as the process
+
+
+def _mp3_frame(data, at):
+    """(bytes, samples per frame, offset of a Xing tag) of the Layer III frame at `at`, or None."""
+    if at + 4 > len(data) or data[at] != 0xFF or data[at + 1] & 0xE0 != 0xE0:
+        return None
+    version, bitrate, rate = data[at + 1] >> 3 & 3, data[at + 2] >> 4, data[at + 2] >> 2 & 3
+    if version == 1 or data[at + 1] >> 1 & 3 != 1 or bitrate in (0, 15) or rate == 3:
+        return None
+    first, mono = version == 3, data[at + 3] >> 6 == 3
+    samples = 1152 if first else 576
+    size = samples // 8 * MP3_BITRATES[first][bitrate] * 1000 // MP3_RATES[version][rate] + (data[at + 2] >> 1 & 1)
+    side = (17 if mono else 32) if first else (9 if mono else 17)
+    return size, samples, 4 + (0 if data[at + 1] & 1 else 2) + side
+
+
+def _mp3_decode(fetch, index, start, stop):
+    """Frames [start, stop) as a (frames, channels) block, from the bytes `fetch(first, last)` returns; None if short."""
+    marks, samples, skip, head, frames = index  # marks[i] is frame i * MP3_STEP; the last one is the end of the sound
+    first = max(0, ((start + skip) // samples - MP3_WARM) // MP3_STEP)
+    last = min(len(marks) - 1, -(-((stop + skip) // samples + 2) // MP3_STEP))
+    # A leading tag frame tells the decoder how many frames follow; otherwise it guesses from the first frame's
+    # bitrate and stops early on variable-bitrate sound. After such a tag it cuts its 529-sample delay.
+    size, _, tag = _mp3_frame(head, 0)
+    count = min(frames, last * MP3_STEP) - first * MP3_STEP
+    lead = (head + bytes(tag - 4) + b"Xing" + (1).to_bytes(4, "big") + count.to_bytes(4, "big")).ljust(size, b"\0")
+    begin, offset = start + skip - first * MP3_STEP * samples - 529, int(marks[first])
+    if begin < 0:
+        # The first 529 samples of a file without a LAME tag: read from the start of the file as it is.
+        lead, begin, offset = b"", start, 0
+    try:
+        block, _ = sf.read(io.BytesIO(lead + fetch(offset, int(marks[last]))), dtype="float32", always_2d=True)
+    except (RuntimeError, OSError):
+        return None
+    block = block[begin:begin + stop - start]
+    return block if len(block) == stop - start else None
+
+
+def _mp3_scan(data):
+    """The seek index of a whole MP3 file: (byte offsets of every MP3_STEP-th frame and of the end, samples per
+    frame, samples the decoder cuts at the start, header for a tag frame, frames); None when the file is not
+    plain frames."""
+    at = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9]) if data[:3] == b"ID3" else 0
+    marks, samples, skip, count, head = [], 0, 0, 0, None
+    while (frame := _mp3_frame(data, at)) and at + frame[0] <= len(data):
+        size, per, tag = frame
+        if head is None:
+            samples = per
+            # No checksum, 128 (MPEG-1) or 80 kbit/s: room for the tag whatever the sound's bitrate is.
+            head = bytes((0xFF, data[at + 1] | 1, 0x90 | data[at + 2] & 0x0C, data[at + 3]))
+            if data[at + tag:at + tag + 4] in (b"Xing", b"Info"):
+                # The tag frame holds no sound. A LAME extension after its fields makes the decoder cut the
+                # encoder delay and its own 529 samples from the start.
+                flags = data[at + tag + 7]
+                lame = at + tag + 8 + 4 * (flags & 1) + 2 * (flags & 2) + 25 * (flags & 4) + (flags & 8) // 2
+                if lame + 24 <= at + size and any(data[lame:lame + 9]):
+                    skip = (data[lame + 21] << 4 | data[lame + 22] >> 4) + 529
+                at += size
+                continue
+        elif per != samples:
+            return None
+        if count % MP3_STEP == 0:
+            marks.append(at)
+        count += 1
+        at += size
+    # Sound must run to the end of the file, bar a cut-off last frame or an ID3v1 tag: the decoder would resync
+    # after anything else and find frames this index does not know.
+    if not count or not (data[at:at + 3] == b"TAG" or len(data) - at < 1500):
+        return None
+    return np.array(marks + [at], dtype=np.int64), samples, skip, head, count
+
+
+@lru_cache(maxsize=256)
+def _mp3_index(path, size, mtime_ns):
+    """The seek index of the MP3 at `path`, or None when clips must be read the slow way. Made on first use by
+    reading the file once, checked against the decoder's own seek, and kept in `index_dir`."""
+    kept = index_dir and Path(index_dir) / (hashlib.sha256(path.encode()).hexdigest()[:32] + ".npz")
+    if kept and kept.is_file():
+        try:
+            with np.load(kept) as saved:
+                if tuple(saved["source"]) == (size, mtime_ns):
+                    return (saved["marks"], int(saved["samples"]), int(saved["skip"]), saved["head"].tobytes(),
+                            int(saved["frames"])) if len(saved["marks"]) else None
+        except (OSError, ValueError, KeyError):
+            pass
+    index = None
+    # ponytail: the file is held in memory once to index it; larger files keep the slow reads. Scan in pieces if
+    # recorders that write day-long MP3 files turn up.
+    if size <= 1 << 30:
+        data = Path(path).read_bytes()
+        index = _mp3_scan(data)
+        if index:
+            # One clip near the end, read both ways: a file this index gets wrong keeps the slow reads. The
+            # decoder's own seek is only exact some frames later, so it starts early.
+            try:
+                with sf.SoundFile(io.BytesIO(data)) as sound:
+                    start = sound.frames * 9 // 10
+                    stop = min(sound.frames, start + 4 * index[1])
+                    early = max(0, start - 2 * MP3_WARM * index[1])
+                    sound.seek(early)
+                    want = sound.read(stop - early, dtype="float32", always_2d=True)[start - early:]
+                got = _mp3_decode(lambda first, last: data[first:last], index, start, stop)
+                if got is None or got.shape != want.shape or not len(got) or np.abs(got - want).max() > 1e-4:
+                    index = None
+            except (RuntimeError, OSError):
+                index = None
+    if kept:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        temporary = kept.with_suffix(f".{os.getpid()}.tmp.npz")
+        marks, samples, skip, head, frames = index or (np.zeros(0, np.int64), 0, 0, b"", 0)
+        np.savez(temporary, source=np.array([size, mtime_ns], np.int64), marks=marks, samples=samples, skip=skip,
+                 head=np.frombuffer(head, np.uint8), frames=frames)
+        os.replace(temporary, kept)
+    return index
+
+
+def _mp3_read(path, start, stop):
+    """Frames [start, stop) of an MP3 as a (frames, channels) block, without reading the file up to `start`."""
+    path = str(path)
+    stat = os.stat(path)
+    index = _mp3_index(path, stat.st_size, stat.st_mtime_ns)
+    if index:
+        def fetch(first, last):
+            with open(path, "rb") as file:
+                file.seek(first)
+                return file.read(last - first)
+        block = _mp3_decode(fetch, index, start, stop)
+        if block is not None:
+            return block
+    return sf.read(path, start=start, stop=stop, dtype="float32", always_2d=True)[0]
+
+
 def _channel_blocks(sound, first, last):
     if sound.format == "MP3":
         # Independent, aligned reads keep byte ranges identical. Include preceding frames
@@ -57,7 +202,7 @@ def _channel_blocks(sound, first, last):
         size = 10 * sound.samplerate
         for start in range(first - first % size, last, size):
             begin = max(0, start - 2 * sound.samplerate)
-            block, _ = sf.read(sound.name, start=begin, stop=min(start + size, last), dtype="float32")
+            block = _mp3_read(sound.name, begin, min(start + size, last))
             yield block[max(start, first) - begin:, 0]
     else:
         sound.seek(first)
@@ -71,8 +216,12 @@ def read_samples(path, start=0, stop=None, *, reference=False):
     with sf.SoundFile(path) as sound:
         last = sound.frames if stop is None else min(stop, sound.frames)
         if reference or sound.channels == 1:
-            sound.seek(start)
-            samples = sound.read(last - start, dtype="float32")
+            if sound.format == "MP3" and start:
+                samples = _mp3_read(path, start, last)
+                samples = samples[:, 0] if sound.channels == 1 else samples
+            else:
+                sound.seek(start)
+                samples = sound.read(last - start, dtype="float32")
             # Existing stereo reference searches and quizzes use the two-channel average.
             if samples.ndim == 2:
                 samples = samples.mean(axis=1)
