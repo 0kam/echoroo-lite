@@ -82,11 +82,10 @@ class Scores(unittest.TestCase):
             self.assertEqual({name: (folder / name).read_bytes() for name in untouched}, untouched)
             self.assertEqual((root / 'elsewhere.npz').read_bytes(), elsewhere)
             self.assertFalse(any(file.exists() for file in stale))
-            # What sessions and reports are compared with (the analyses' rows) is the same; pages are built once more.
-            after = state()
-            self.assertEqual((after[0], after[1]), (before[0] + 1, before[1]))
+            # What sessions, reports and kept summaries are compared with (the analyses' rows, the revision) is the same.
+            self.assertEqual(state(), before)
             self.assertEqual(scores.compact(root), 0)
-            self.assertEqual(state(), after)
+            self.assertEqual(state(), before)
             # A file added later by an older copy of the data is picked up from where the last pass ended.
             np.savez_compressed(folder / '9-kinglet-xs.npz', scores=dense, labels=LABELS)
             with connect(root) as db:

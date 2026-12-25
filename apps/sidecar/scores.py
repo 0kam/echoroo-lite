@@ -9,7 +9,6 @@ Files saved before 0.5 hold the full table with its names (Perch: logits) and ar
 them behind the running app.
 """
 import hashlib
-import logging
 import os
 import time
 import zipfile
@@ -22,7 +21,6 @@ import numpy as np
 
 from storage import CatalogError, connect
 
-log = logging.getLogger(__name__)
 FLOOR = 1e-3
 
 
@@ -118,7 +116,7 @@ def compact(root):
         db.execute('INSERT OR IGNORE INTO compact_scores VALUES(1,0,0)')
         through, stale = db.execute('SELECT through,stale FROM compact_scores').fetchone()
         rows = db.execute('SELECT id,scores_path FROM analyses WHERE id>? ORDER BY id', (through,)).fetchall()
-    done = freed = 0
+    done = 0
 
     def mark():
         with connect(root) as db:
@@ -134,9 +132,8 @@ def compact(root):
                     if not stale:
                         # Noted before the first file changes, so a pass that is cut short still gets tidied up.
                         stale = 1; mark()
-                    before = path.stat().st_size
                     write(path, *found[:2])
-                    done += 1; freed += before - path.stat().st_size
+                    done += 1
             except (OSError, CatalogError):
                 # ponytail: a file that is missing, unreadable or held open stays as it is and still reads the old
                 # way; keep a list to try again if such files turn out to be common.
@@ -147,16 +144,13 @@ def compact(root):
     finally:
         mark()
     if stale:
-        with connect(root) as db:
-            # Pages kept from the old files are built again from the new ones, once.
-            db.execute('UPDATE result_revision SET version=version+1 WHERE id=1')
-        # What was worked out from the old files is named after their size and date, so it is never found again.
-        # Files still being written (*.tmp) are left to their writers.
+        # The arrays worked out from the old files are named after their size and date, so they are never found
+        # again. Files still being written (*.tmp) are left to their writers. Summaries kept in the catalogue are
+        # named after the analyses' rows, which did not change, and stay in use.
         for kept in chain(folder.glob('*/*.windows.npz'), *((root / 'window-batches').glob(p) for p in ('*.npz', '*.json.z'))):
             try:
                 kept.unlink()
             except OSError:
                 pass
         stale = 0; mark()
-        log.info('Rewrote %d score files in the small form, freeing %.1f GB', done, freed / 1e9)
     return done
