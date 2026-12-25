@@ -1,4 +1,4 @@
-"""Ways into the sound map: the groups to visit for a species, example sounds, or sounds the AI likely mixed up."""
+"""Ways into the sound map: the groups to visit for a species or example sounds."""
 import unittest
 from unittest.mock import patch
 
@@ -88,46 +88,20 @@ class MapEntryApi(ExploreCheck):
         none = self.client.get('/explore/entries/examples', params={'dataset': 1, 'species_id': ids['Horornis diphone']}).json()
         self.assertEqual((none['examples'], none['groups'], none['targets']), (0, [], []))
 
-        # The fixture's AI only answers birds of Japan: no sound is a target, and no group is flagged.
-        unsure = self.client.get('/explore/entries/unsure', params={'dataset': 1}).json()
-        self.assertEqual((unsure['targets'], unsure['groups'], unsure['scattered']), ([], [], 0))
-        self.assertEqual(sorted(unsure['marks']), sorted([[at[0], 1], [at[5], 1], [at[15], 2]]))
-        # Sounds whose first answer was a bird not usual here are targets from a roll-up score of 0.5, as on the
-        # site page's list: the one at 10 s stays out. Two targets are too few for a flag: both are scattered.
-        with connect(self.root) as db:
-            analysis = db.execute('SELECT id FROM analyses').fetchone()[0]
-            db.executemany("INSERT INTO rollups VALUES(?,?,?,'Strigidae',?,'Strix aluco',?,NULL)",
-                           [(analysis, 0, 5, .5, .5), (analysis, 20, 25, .9, .9), (analysis, 10, 15, .49, .49)])
-        unsure = self.client.get('/explore/entries/unsure', params={'dataset': 1}).json()
-        self.assertEqual((unsure['targets'], unsure['groups'], unsure['scattered']), (sorted([at[20], at[0]]), [], 2))
-        self.assertEqual(([g['scientific_name'] for g in unsure['guesses']], unsure['guess']), (['Strix aluco'], [0, 0]))
-        # A group's summary counts the same first answers as the flags and the "AI answer" beside a sound, not only
-        # the Japan checklist kept with the map: the owl is the answer of its three sounds.
-        with connect(self.root) as db:
-            answers = explore._first_answers(db, db.execute('SELECT id FROM explore_runs').fetchone()[0], 0, 64)
-        self.assertEqual([answers[at[start]] for start in (0, 10, 20)], ['Strix aluco'] * 3)
-        whole = self.client.get('/explore', params={'dataset': 1}).json()['node']
-        self.assertAlmostEqual(whole['hint_rate'], sum(name is not None for name in answers) / 64)
-        # Looking for that species by name finds every sound the AI answered with it: here the 0.5 bar does not apply.
-        owl = self.client.get('/species', params={'q': 'Strix aluco'}).json()[0]['id']
-        self.assertEqual(self.client.get('/explore/entries/species', params={'dataset': 1, 'species_id': owl}).json()['targets'], sorted([at[0], at[10], at[20]]))
-        # The species picker of this way in says how many sounds the AI detected each choice in, by the same rule.
-        picked = self.client.get('/datasets/1/heard/species', params={'q': 'Strix aluco', 'detections': True}).json()['species']
-        self.assertEqual(next(row['detected'] for row in picked if row['id'] == owl), 3)
-        self.assertNotIn('detected', self.client.get('/datasets/1/heard/species', params={'q': 'Strix aluco'}).json()['species'][0])
-
+        # The species picker says how many sounds the AI detected each choice in, by the same rule as this way in.
+        pick = lambda **extra: next(row for row in self.client.get('/datasets/1/heard/species', params={'q': 'Zosterops japonicus', **extra}).json()['species']
+                                    if row['id'] == ids['Zosterops japonicus'])
+        self.assertEqual(pick(detections=True)['detected'], len(found['targets']))
+        self.assertNotIn('detected', pick())
         # A species AI grown at the site counts as well, in the list of groups and in the picker's numbers.
-        with patch('map_entries._species_ai', return_value={'Strix aluco': [at[30]]}):
-            self.assertEqual(self.client.get('/explore/entries/species', params={'dataset': 1, 'species_id': owl}).json()['targets'], sorted([at[0], at[10], at[20], at[30]]))
-            self.assertEqual(self.client.get('/datasets/1/heard/species', params={'q': 'Strix aluco', 'detections': True}).json()['species'][0]['detected'], 4)
-        # A checklist species not usual here is a point's candidate and a roll-up's first answer: its sound is one target.
-        with connect(self.root) as db:
-            db.execute("INSERT INTO rollups VALUES(?,5,10,'Zosteropidae',.4,'Zosterops japonicus',.9,NULL)", (analysis,))
-        self.assertEqual(self.client.get('/explore/entries/species', params={'dataset': 1, 'species_id': ids['Zosterops japonicus']}).json()['targets'], found['targets'])
+        other = next(p['position'] for p in points if p['position'] not in found['targets'])
+        with patch('map_entries._species_ai', return_value={'Zosterops japonicus': [other]}):
+            self.assertEqual(self.client.get('/explore/entries/species', params={'dataset': 1, 'species_id': ids['Zosterops japonicus']}).json()['targets'], sorted([*found['targets'], other]))
+            self.assertEqual(pick(detections=True)['detected'], len(found['targets']) + 1)
 
         # The targets come first in a group's list, and each sound says where it is on the map.
-        listed = self.client.post('/explore/nodes/0/segments', params={'dataset': 1}, json={'first': unsure['targets']}).json()['segments']
-        self.assertEqual(sorted(s['position'] for s in listed[:2]), unsure['targets'])
+        listed = self.client.post('/explore/nodes/0/segments', params={'dataset': 1}, json={'first': found['targets'][:2]}).json()['segments']
+        self.assertEqual(sorted(s['position'] for s in listed[:2]), found['targets'][:2])
         self.assertEqual([s['dist'] for s in listed[2:]], sorted(s['dist'] for s in listed[2:]))
         # A sound outside the group being viewed opens the group beside it that holds the sound.
         one, other = self.client.get('/explore', params={'dataset': 1}).json()['children'][:2]

@@ -146,7 +146,6 @@ class SidecarCheck(unittest.TestCase):
                 self.assertEqual(filtered["metadata"]["display_candidate_filter"], "applied")
                 self.assertEqual(len(filtered["candidates"]), 1)
                 perch = filtered
-                self.assertEqual(perch["candidates"][0]["raw_score"], 0.5)
                 self.assertAlmostEqual(perch["candidates"][0]["score"], math.exp(0.5) / (math.exp(0.5) + 2 * math.exp(0.4)))
                 reset = client.post("/species", json={"scientific_name": "Certhia familiaris", "ja": ""}).json()
                 self.assertEqual(reset["id"], original_id)
@@ -354,16 +353,14 @@ def real_smoke(path):
             assert {r["engine"] for r in results} == {m['id'] for m in client.get('/models').json()['models'] if m['enabled'] and m['available']}, results
             for result in results:
                 assert result["candidates"], result["engine"]
-                with np.load(result["scores_path"], allow_pickle=False) as stored:
-                    if result["engine"] == "perch":
-                        assert stored["logits"].shape == (int(np.ceil(record["seconds"] / 5)), 14795)
-                        assert np.isfinite(stored["logits"]).all()
-                        allowed = set(result["metadata"]["candidate_filter"]["species"])
-                        assert all(c["label"] in allowed and 0 <= c["score"] <= 1 for c in result["candidates"])
-                        assert result["metadata"]["display_candidate_filter"] == "applied"
-                    else:
-                        assert np.isfinite(stored["scores"]).all()
-                        assert len(set(stored["labels"])) == len(result["metadata"]["species"])
+                from scores import read
+                stored, labels = read(result["scores_path"])  # every class, whichever AI
+                assert len(stored) and stored.shape[1] == len(labels) == len(set(labels)), result["engine"]
+                if result["engine"] == "perch":
+                    assert stored.shape == (int(np.ceil(record["seconds"] / 5)), 14795)
+                    allowed = set(result["metadata"]["candidate_filter"]["species"])
+                    assert all(c["label"] in allowed and 0 <= c["score"] <= 1 for c in result["candidates"])
+                    assert result["metadata"]["display_candidate_filter"] == "applied"
             with connect(data) as db:
                 count = db.execute("SELECT count(*) FROM segments WHERE analysis_id=?", (next(r["id"] for r in results if r["engine"] == "perch"),)).fetchone()[0]
                 assert count == int(np.ceil(record["seconds"] / 5)), count

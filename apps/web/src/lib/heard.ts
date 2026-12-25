@@ -1,7 +1,6 @@
-import { t } from './app.svelte';
+import { app, t } from './app.svelte';
 import type { AudioSource } from './AudioRegion.svelte';
-import { familyLabel, speciesName } from './rollups';
-import type { Species } from './species';
+import { commonName, type Species } from './species';
 import { fill } from './workflow';
 
 export type Verdict = 'present' | 'absent' | 'unknown';
@@ -21,6 +20,10 @@ export type Choices = { species: (Taxon & { rare: boolean; detected?: number | n
 export type SearchExamples = { examples: HeardRecord[]; heard: number; mixed: number;
   mixed_example: { local_time: string; species: Taxon[] } | null };
 
+/** A species' name in the app's language, or its scientific name. */
+export const speciesName = (species: Species) => commonName(species, app.locale) || species.scientific_name;
+/** "キツツキ科の一種": a person's answer that stops at the family; without a family name in this language, its scientific name. */
+export const familyLabel = (family: Species) => fill('ruFamilyOf', { name: family.common_names[app.locale] || family.scientific_name });
 /** A species' name, "キツツキ科の一種" for an answer that stops at the family, or "鳥の声がしない" (rank 'none'). */
 export const taxonName = (taxon: Taxon) => taxon.rank === 'none' ? t('ruNotBird') : taxon.rank === 'family' ? familyLabel(taxon) : speciesName(taxon);
 /** "ヒガラ：聞こえた", or "鳥の声がしない" alone (in history, taken back once a species was heard). */

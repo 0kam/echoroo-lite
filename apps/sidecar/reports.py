@@ -298,32 +298,23 @@ def cached_windows(path, size, mtime, engine, seconds, allowed, mapping_sha=''):
 
 def read_classification_windows(analysis, seconds, allowed):
     """Return complete model-native windows, excluding any zero-padded tail."""
-    from scipy.special import softmax
+    from scores import read
     native = window_s(analysis['engine'])
     slots = int(seconds // native)
-    with np.load(analysis['scores_path'], allow_pickle=False) as saved:
-        if analysis['engine'] == 'perch':
-            labels, logits = saved['labels'], saved['logits']
-            if logits.ndim != 2 or logits.shape[1] != len(labels) or not np.isfinite(logits).all():
-                raise CatalogError('invalid_scores')
-            included = np.isin(labels, [s.partition('_')[0] for s in allowed])
-            labels = labels[included]
-            scores = softmax(logits.astype(np.float64), axis=1)[:slots, included]
-            present = np.ones(len(scores), dtype=bool)
-        elif analysis['engine'] != 'birdnet' or 'start_s' not in saved.files:
-            # Dense all-class scores; BirdNET 2.4 saves them this way since 0.3 (earlier: one row per detection).
-            labels, scores = saved['labels'], saved['scores']
-            if (labels.ndim != 1 or scores.ndim != 2 or scores.shape[1] != len(labels)
-                    or not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1))):
-                raise CatalogError('invalid_scores')
-            included = np.isin(labels, allowed)
-            labels, scores = labels[included], scores[:slots, included]
-            present = np.ones(len(scores), dtype=bool)
-            if analysis['engine'] == 'birdnet':
-                known = np.array([canonical_scientific_name('birdnet', label) is not None for label in labels], dtype=bool)
-                labels = np.array([canonical_scientific_name('birdnet', label) for label in labels[known]])
-                scores = scores[:, known]
-        else:
+    dense = read(analysis['scores_path'])
+    if dense is not None:
+        # Every class's score; BirdNET 2.4 saves them this way since 0.3 (earlier: one row per detection).
+        scores, labels = dense
+        # Perch names a class by its scientific name alone.
+        included = np.isin(labels, [s.partition('_')[0] for s in allowed] if analysis['engine'] == 'perch' else allowed)
+        labels, scores = labels[included], scores[:slots, included]
+        present = np.ones(len(scores), dtype=bool)
+        if analysis['engine'] == 'birdnet':
+            known = np.array([canonical_scientific_name('birdnet', label) is not None for label in labels], dtype=bool)
+            labels = np.array([canonical_scientific_name('birdnet', label) for label in labels[known]])
+            scores = scores[:, known]
+    else:
+        with np.load(analysis['scores_path'], allow_pickle=False) as saved:
             raw_labels = saved['labels']
             labels = np.array(sorted(label for label in ({str(s) for s in raw_labels} & set(allowed))
                                      if canonical_scientific_name(analysis['engine'], label)))

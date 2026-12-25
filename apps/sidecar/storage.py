@@ -223,11 +223,8 @@ def initialize(root):
         """)
         db.executescript(labels.SCHEMA)
         labels.upgrade(db)
-        import rollups
-        db.executescript(rollups.SCHEMA)
-        if 'basis' not in columns(db, 'rollup_scans'):
-            # What the roll-ups were found on (rollups.scan); NULL: an earlier version's, found again once.
-            db.execute('ALTER TABLE rollup_scans ADD COLUMN basis TEXT')
+        # Derived data of 0.3-0.4. The answers given to it are labels (source 'rollup_fix') and stay.
+        db.executescript('DROP TABLE IF EXISTS rollups; DROP TABLE IF EXISTS rollup_scans;')
         import test_sounds
         db.executescript(test_sounds.SCHEMA)
         if 'fixed_at' not in columns(db, 'test_phases'):

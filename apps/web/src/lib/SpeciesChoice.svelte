@@ -1,8 +1,7 @@
 <script lang="ts">
   import { api } from './api.svelte';
   import { t } from './app.svelte';
-  import type { Choices, Taxon } from './heard';
-  import { familyLabel, speciesName } from './rollups';
+  import { familyLabel, speciesName, type Choices, type Taxon } from './heard';
   import { fill } from './workflow';
   import Button from './ui/Button.svelte';
   import Spinner from './ui/Spinner.svelte';

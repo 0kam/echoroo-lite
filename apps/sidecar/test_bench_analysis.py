@@ -44,7 +44,7 @@ class BenchmarkTest(unittest.TestCase):
                 record=dict(db.execute('SELECT * FROM recordings').fetchone())
                 job=db.execute("INSERT INTO jobs(dataset_id,status,total) VALUES(1,'complete',1)").lastrowid
             names=['Horornis diphone_Japanese Bush Warbler','Parus minor_Japanese Tit']
-            save(root,job,record,'birdnet',{'species':names},dict(labels=np.array(names*2),
+            with patch('analysis.write',np.savez_compressed):save(root,job,record,'birdnet',{'species':names},dict(labels=np.array(names*2),
                 start_s=np.array([0,0,3,3]),end_s=np.array([3,3,6,6]),scores=np.array([.2,.4,.6,.1])),[])
             target=root/'snapshot.npz'; bench.snapshot(root,target)
             with np.load(target,allow_pickle=False) as saved:

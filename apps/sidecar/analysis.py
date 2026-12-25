@@ -19,6 +19,7 @@ from models import REGISTRY, available, default_threshold, enabled_engines, main
 from species import birdnet_species_mapping
 from taxa import display, in_japan
 from reports import analysis_metadata
+from scores import FLOOR, write
 from storage import CatalogError, checked_source, connect
 
 log = logging.getLogger(__name__)
@@ -122,53 +123,15 @@ def birdnet_available(models):
     return available(models, 'birdnet')
 
 
-def plan(root, models, records, site, redo=()):
+def plan(root, models, records, site):
     """Freeze missing recording/engine pairs before starting the worker."""
     if not available(models, main_engine(root)):
         raise CatalogError('models_missing')
-    return pending_pairs(root, models, records, site, redo)
+    return pending_pairs(root, models, records, site)
 
 
-# Analyses saved before 0.3 kept only some classes: BirdNET 2.4 the site's species, Kinglet 0.2.0 Japan's 317 species.
-# The user is asked once whether to analyse them again. Old BirdNET results stay in use until then; old Kinglet results
-# come from another model file, so they already count as unanalysed and the answer only decides when that starts.
-UPGRADABLE = ('birdnet', 'kinglet-b', 'kinglet-s', 'kinglet-xs')
-
-
-def redo_engines(root):
-    """Engines whose pre-0.3 analyses the user chose to do again; until then they count as missing."""
-    from models import settings
-    return tuple(engine for engine, answer in settings(root).get('upgrade_answers', {}).items()
-                 if answer == 'redo' and engine in UPGRADABLE)
-
-
-def upgrade_status(root, models):
-    """Per shown AI with pre-0.3 analyses left, over every site: recordings, their length, sites and the answer."""
-    from models import settings
-    answers = settings(root).get('upgrade_answers', {})
-    with connect(root) as db:
-        sites = [r[0] for r in db.execute('SELECT MIN(id) FROM datasets GROUP BY site_id')]
-        records = {dataset: [dict(r) for r in db.execute('SELECT id,seconds FROM site_recordings WHERE scope_id=?', (dataset,))]
-                   for dataset in sites}
-    found = {}
-    for dataset, rows in records.items():
-        lengths = {r['id']: r['seconds'] for r in rows}
-        for engine, ids in partial_analyses(root, rows, ids=True).items():
-            if engine not in enabled_engines(root, models):
-                continue
-            entry = found.setdefault(engine, dict(engine=engine, answer=answers.get(engine), sites=0, recordings=0,
-                                                  seconds=0., datasets=[]))
-            entry['sites'] += 1
-            entry['recordings'] += len(ids)
-            entry['seconds'] += sum(lengths[i] for i in ids)
-            entry['datasets'].append(dataset)
-    return list(found.values())
-
-
-def pending_pairs(root, models, records, site, redo=()):
-    """The same read-only missing-pair calculation for jobs and time estimates. Engines in `redo`, and those the
-    user chose to do again, also count analyses that kept only some classes as missing."""
-    redo = {*redo, *redo_engines(root)}
+def pending_pairs(root, models, records, site):
+    """The same read-only missing-pair calculation for jobs and time estimates."""
     engines = enabled_engines(root, models)
     if not engines or not records:
         return {}
@@ -196,8 +159,6 @@ def pending_pairs(root, models, records, site, redo=()):
             if engine == 'birdnet':
                 if changed or any(key in meta for key in ('latitude', 'longitude')):
                     matches &= all(meta.get(key) == site[key] for key in ('latitude', 'longitude'))
-            if matches and engine in redo and engine in UPGRADABLE:
-                matches = bool(meta.get('all_classes'))
             if not matches:
                 missing.append(engine)
         if missing:
@@ -225,7 +186,7 @@ def load_dense(models, engine):
     meta = dict(all_classes=True, model=REGISTRY[engine]['name'], model_sha256=sha,
                 classes_sha256=digest(path), window_s=window_s(engine),
                 score_type=REGISTRY[engine]['score_type'], species=allowed,
-                stored_top_k=None, display_top_k=5, last_window='zero_pad',
+                stored_threshold=FLOOR, stored_top_k=None, display_top_k=5, last_window='zero_pad',
                 resampling='scipy.resample_poly')
     if v3:
         meta['candidate_filter'] = candidate_filter()
@@ -328,21 +289,6 @@ def prefetch_audio(records):
                 future.cancel()
 
 
-def partial_analyses(root, records, ids=False):
-    """{engine: recordings} whose newest analysis kept only some classes, for the "analyze again?" question; with
-    `ids`, the recordings themselves."""
-    with connect(root) as db:
-        rows = db.execute(f'''SELECT engine,metadata,recording_id FROM analyses WHERE recording_id IN (SELECT value FROM json_each(?))
-            AND engine IN ({",".join("?" * len(UPGRADABLE))})
-            AND id IN (SELECT MAX(id) FROM analyses GROUP BY recording_id,engine)''',
-            (json.dumps([r['id'] for r in records]), *UPGRADABLE)).fetchall()
-    found = {}
-    for row in rows:
-        if not analysis_metadata(row['metadata']).get('all_classes'):
-            found.setdefault(row['engine'], []).append(row['recording_id'])
-    return found if ids else {engine: len(recordings) for engine, recordings in found.items()}
-
-
 def birdnet_dense(result, seconds):
     """BirdNET 2.4's all-class sigmoid scores of one recording as (3-s windows, classes), and the class names."""
     ids, probs = np.asarray(result.species_ids)[0], np.asarray(result.species_probs)[0]
@@ -369,10 +315,11 @@ def species_mapping_sha256():
 
 
 def save(root, job, recording, engine, meta, scores, candidates, embeddings=None, db=None):
+    """`scores`: {'scores': every class's probability, (windows, classes), 'labels': the classes' names}."""
     output = Path(root) / "analyses" / str(job)
     output.mkdir(parents=True, exist_ok=True)
     path = output / f"{recording['id']}-{engine}.npz"
-    np.savez_compressed(path, **scores)
+    write(path, **scores)
     with (connect(root) if db is None else db) as db:
         aid = db.execute("INSERT INTO analyses(job_id,recording_id,engine,metadata,scores_path) VALUES(?,?,?,?,?)",
                          (job, recording["id"], engine, json.dumps({**meta, "channel_index": 0}), str(path))).lastrowid
@@ -422,7 +369,7 @@ def prepare_models(models, engines, site, progress=None):
                      "species": species, "species_mapping_sha256": species_mapping_sha256(),
                      "all_classes": True,
                      "score_type": "sigmoid_uncalibrated", "window_s": 3,
-                     "stored_threshold": 0, "stored_top_k": None, "display_top_k": 5,
+                     "stored_threshold": FLOOR, "stored_top_k": None, "display_top_k": 5,
                      "display_threshold": default_threshold('birdnet')}
     session = None
     if 'perch' in engines:
@@ -431,7 +378,7 @@ def prepare_models(models, engines, site, progress=None):
         labels = perch_labels(models)
         perch_meta = {"model": "Perch V2 no_dft", "model_sha256": model_sha,
                       "labels_sha256": digest(labels_path), "window_s": 5,
-                      "score_type": "logit", "stored_top_k": None, "display_top_k": 5,
+                      "score_type": "softmax_uncalibrated", "stored_threshold": FLOOR, "stored_top_k": None, "display_top_k": 5,
                       "candidate_filter": candidate_filter(),
                       "resampling": "scipy.resample_poly", "last_window": "zero_pad"}
     detectors = {}
@@ -502,9 +449,8 @@ def run(root, models, job, records, site, cancel, pending=None, loaded=None):
                             raise CatalogError("unreadable_audio")
                         # Every class is kept; the site's species are chosen when the results are shown.
                         scores, names = birdnet_dense(result, record["seconds"])
-                        candidates, _ = display(scores, names, allowed=np.isin(names, bird_meta["species"]),
-                                                score_type="sigmoid", threshold=default_threshold('birdnet'),
-                                                window_s=3, seconds=record["seconds"])
+                        candidates = display(scores, names, allowed=np.isin(names, bird_meta["species"]),
+                                             threshold=default_threshold('birdnet'), window_s=3, seconds=record["seconds"])
                         checked_source(record)
                         save(root, job, record, "birdnet", bird_meta, {"scores": scores, "labels": names},
                              candidates, db=job_db)
@@ -524,10 +470,14 @@ def run(root, models, job, records, site, cancel, pending=None, loaded=None):
                         if engine != 'perch':
                             included = included_labels[engine]
                             mask = np.zeros(len(names), dtype=bool); mask[included] = True
-                            candidates, _ = display(scores, names, allowed=mask, seconds=record['seconds'])
+                            candidates = display(scores, names, allowed=mask, seconds=record['seconds'])
                         checked_source(record)
-                        save(root, job, record, engine, meta,
-                             {'logits' if engine == 'perch' else 'scores': scores, 'labels': np.array(names)},
+                        if engine == 'perch':
+                            # Perch V2 was trained with a softmax head: normalize over ALL classes before any are left out.
+                            # Source: https://www.kaggle.com/models/google/bird-vocalization-classifier
+                            from scipy.special import softmax
+                            scores = softmax(scores.astype(np.float64), axis=1)
+                        save(root, job, record, engine, meta, {'scores': scores, 'labels': np.array(names)},
                              candidates, vectors, db=job_db)
                         done += 1
                         progress(engine, done)
@@ -537,8 +487,6 @@ def run(root, models, job, records, site, cancel, pending=None, loaded=None):
                     dataset_id = db.execute('SELECT dataset_id FROM jobs WHERE id=?', (job,)).fetchone()[0]
                 from results_workflow import overview
                 overview(root, dataset_id)
-                import rollups
-                rollups.scan(root, dataset_id)
             with job_db as db:
                 db.execute("UPDATE jobs SET status=?,stage='finished' WHERE id=?",
                            ("cancelled" if cancel.is_set() else "complete", job))

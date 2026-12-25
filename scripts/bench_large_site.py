@@ -150,9 +150,8 @@ def bench(results):
     with TestClient(create_app(root, args.models, 'test'), headers={'Authorization': 'Bearer test'}) as c:
         get = lambda url: (lambda: c.get(url))
         # What analysis.run does in its 'preparing_results' stage.
-        import results_workflow, rollups
+        import results_workflow
         run('prepare: overview() first ever', lambda: results_workflow.overview(root, DS))
-        run('prepare: rollups.scan()', lambda: rollups.scan(root, DS))
         ov = c.get(f'/datasets/{DS}/overview').json()
         count = lambda r: max(m.get('candidate_windows') or 0 for m in r['models'])
         counted = [r for r in ov['species'] if r['models'] and count(r) > 0]
@@ -184,10 +183,6 @@ def bench(results):
         run('GET overview after one new label (incl. the 1 POST)', lambda: (flip(), c.get(f'/datasets/{DS}/overview'))[1], 5)
         run('GET exports', get(f'/datasets/{DS}/exports'), 5)
         run('GET heard/records?limit=1', get(f'/datasets/{DS}/heard/records?limit=1'), 5)
-        run('GET rollups (species list page)', get(f'/datasets/{DS}/rollups?{dates}'), 5)
-        families = c.get(f'/datasets/{DS}/rollups?{dates}').json()['families']
-        if families and families[0]['family']:
-            run('GET rollups/{family}', get(f"/datasets/{DS}/rollups/{families[0]['family']['scientific_name']}?{dates}"), 5)
         for name, r in (('common', common), ('mid', mid), ('rare', rare)):
             run(f'GET species/{name} first visit', get(f"/datasets/{DS}/species/{sid(r)}"))
             run(f'GET species/{name} (warm)', get(f"/datasets/{DS}/species/{sid(r)}"), 7)
@@ -243,7 +238,6 @@ def bench(results):
         run('GET explore/points/{pos}', get(f'/explore/points/1234?dataset={DS}'), 5)
         run('GET explore/entries/species (common)', get(f"/explore/entries/species?dataset={DS}&species_id={sid(counted[0])}"), 5)
         run('GET explore/entries/examples', get(f"/explore/entries/examples?dataset={DS}&species_id={sid(counted[2])}"), 5)
-        run('GET explore/entries/unsure', get(f'/explore/entries/unsure?dataset={DS}'), 5)
         run('GET heard/species?q=&detections=true', get(f'/datasets/{DS}/heard/species?q=&detections=true'), 3)
         run('GET explore/picked', get(f'/explore/picked?dataset={DS}'), 5)
 

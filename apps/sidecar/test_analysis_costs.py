@@ -99,7 +99,7 @@ class AnalysisCostsTest(unittest.TestCase):
                 with connect(data) as db:
                     record=dict(db.execute('SELECT * FROM recordings').fetchone())
                     job=db.execute("INSERT INTO jobs(dataset_id,status,total) VALUES(1,'queued',1)").lastrowid
-                scores=dict(logits=np.array([[0.,1.]],dtype=np.float32),labels=np.array(['Horornis diphone','Other']))
+                scores=dict(scores=np.array([[0.,1.]],dtype=np.float32),labels=np.array(['Horornis diphone','Other']))
                 with connect(data) as db:
                     with self.assertRaises(sqlite3.Error):
                         analysis.save(data,job,record,'perch',{},scores,[],[np.ones(1535)],db=db)
@@ -107,41 +107,6 @@ class AnalysisCostsTest(unittest.TestCase):
                         self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0],0)
                     analysis.save(data,job,record,'perch',{},scores,[],[np.ones(1536)],db=db)
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM vectors').fetchone()[0],1)
-
-    def _partial_birdnet_is_asked_once(self, client, data, directory):
-        # A BirdNET 2.4 result from before 0.3 kept only the site's species: ask once whether to analyze again.
-        with connect(data) as db:
-            db.execute("UPDATE analyses SET metadata=json_remove(metadata,'$.all_classes') WHERE engine='birdnet'")
-            records = [dict(r) for r in db.execute('SELECT * FROM recordings')]
-            site = dict(db.execute('SELECT * FROM sites').fetchone())
-        overview = client.get('/datasets/1/overview').json()
-        self.assertEqual((overview['pending_analysis'],overview['partial_analysis']),([],[dict(engine='birdnet',recordings=2)]))
-        self.assertEqual(analysis.plan(data,directory,records,site,('birdnet',)),{1:['birdnet'],2:['birdnet']})
-        self.assertEqual(client.post('/analysis-upgrade',json={'engine':'birdnet','answer':'keep'}).status_code,200)
-        self.assertEqual(client.get('/datasets/1/overview').json()['partial_analysis'],[])
-        self.assertEqual(client.post('/analysis-upgrade',json={'engine':'nope','answer':'keep'}).status_code,422)
-        # The old results stay listed for the settings page, and "redo" analyses every site that has them.
-        self.assertEqual(client.get('/analysis-upgrade').json(),
-                         [dict(engine='birdnet',answer='keep',sites=1,recordings=2,seconds=17.875)])
-        self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],[])
-        with connect(data) as db:
-            last = db.execute('SELECT MAX(id) FROM analyses').fetchone()[0]
-        started = client.post('/analysis-upgrade',json={'engine':'birdnet','answer':'redo'}).json()
-        self.assertEqual(len(started['jobs']),1)
-        self.assertEqual(wait_job(client)['status'],'complete')
-        self.assertEqual(client.get('/analysis-upgrade').json(),[])
-        with connect(data) as db:
-            again = db.execute('SELECT engine,recording_id,metadata,scores_path FROM analyses WHERE id>? ORDER BY id',(last,)).fetchall()
-            self.assertEqual([(r['engine'],r['recording_id']) for r in again],[('birdnet',1),('birdnet',2)])
-            self.assertTrue(all(json.loads(r['metadata'])['all_classes'] for r in again))
-            # Back to the state before the question, for the checks that follow.
-            for table in ('candidates','rollups','rollup_scans'):
-                db.execute(f'DELETE FROM {table} WHERE analysis_id>?',(last,))
-            db.execute('DELETE FROM analyses WHERE id>?',(last,))
-            db.execute('DELETE FROM jobs WHERE id=?',(started['jobs'][0],))
-            db.execute("UPDATE analyses SET metadata=json_set(metadata,'$.all_classes',json('true')) WHERE engine='birdnet'")
-        for row in again:
-            Path(row['scores_path']).unlink()
 
     def test_shared_decode_matches_separate_engine_jobs_and_pending_pairs(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -169,25 +134,23 @@ class AnalysisCostsTest(unittest.TestCase):
                     self.assertEqual(wait_job(client)['status'],'complete')
                     self.assertEqual((read.call_count,resample.call_count),(2,2))
                     self.assertEqual(bird_calls,[('<array>',486000,48000),('<array>',341775,44100)])
-                self.assertEqual(client.get('/datasets/1/overview').json()['partial_analysis'],[])
                 bird = next(r for r in client.get('/recordings/1/results').json() if r['engine']=='birdnet')
                 self.assertEqual({c['label'] for c in bird['candidates']},{'Horornis diphone_Japanese Bush Warbler'})
-                self.assertEqual(bird['rollups'],[])
-                self._partial_birdnet_is_asked_once(client,data,directory)
+                # BirdNET results from before 0.3 stay in use, whatever 0.3-0.4 kept as the answer to "analyse again?".
+                saved = json.loads((data/'models.json').read_text())
+                (data/'models.json').write_text(json.dumps({**saved,'upgrade_answers':{'birdnet':'redo','kinglet-s':'keep'}}))
+                with connect(data) as db:
+                    db.execute("UPDATE analyses SET metadata=json_remove(metadata,'$.all_classes') WHERE engine='birdnet'")
                 self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],[])
-                # A Kinglet 0.2.0 result (another model file, Japan's species only) is unanalysed and asked about once.
+                with connect(data) as db:
+                    db.execute("UPDATE analyses SET metadata=json_set(metadata,'$.all_classes',json('true')) WHERE engine='birdnet'")
+                # A Kinglet 0.2.0 result (another model file) is unanalysed.
                 with connect(data) as db:
                     kept = {r[0]: r[1] for r in db.execute("SELECT id,metadata FROM analyses WHERE engine='kinglet-s'")}
                     db.execute("""UPDATE analyses SET metadata=json_set(json_remove(metadata,'$.all_classes'),'$.model_sha256','old')
                         WHERE engine='kinglet-s'""")
-                overview = client.get('/datasets/1/overview').json()
-                self.assertEqual((overview['pending_analysis'],overview['partial_analysis']),
-                                 ([dict(engine='kinglet-s',recordings=2,seconds=17.875)],[dict(engine='kinglet-s',recordings=2)]))
-                self.assertEqual(client.post('/analysis-upgrade',json={'engine':'kinglet-s','answer':'keep'}).status_code,200)
-                self.assertEqual(client.get('/datasets/1/overview').json()['partial_analysis'],[])
-                self.assertEqual(client.get('/analysis-upgrade').json(),
-                                 
-                                 [dict(engine='kinglet-s',answer='keep',sites=1,recordings=2,seconds=17.875)])
+                self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],
+                                 [dict(engine='kinglet-s',recordings=2,seconds=17.875)])
                 with connect(data) as db:
                     db.executemany('UPDATE analyses SET metadata=? WHERE id=?',[(meta,key) for key,meta in kept.items()])
                 self.assertEqual(client.get('/datasets/1/overview').json()['pending_analysis'],[])
