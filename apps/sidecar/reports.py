@@ -159,7 +159,8 @@ def _batch_paths(root, batch, allowed, records):
 
 def _save_batch(stream, **arrays):
     """As np.savez_compressed, at the quickest level. What is kept per batch is mostly zeros: 10,000 recordings took
-    11.2 GB as they were and 0.3 GB like this, for 7 s more on the first summary (47 s more at numpy's level 6)."""
+    11.2 GB as they were and 0.5 GB like this, for 22 s more on a first summary of about two minutes. numpy's own
+    level (6) took about three times as long to write for about a third less."""
     with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
         for name, array in arrays.items():
             with archive.open(name + '.npy', 'w', force_zip64=True) as member:

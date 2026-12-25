@@ -2,7 +2,7 @@
 
 Every class the AI knows is kept, so the species to show are chosen when the results are read, with whatever list
 fits the region, and never when they are saved. A score under FLOOR is kept as 0 and the rest as 16-bit floats (at
-most 0.05% off): about 1% of the full 32-bit table. The class names are the same for every recording of a model, so
+most 0.05% off): about 3% of the full 32-bit table. The class names are the same for every recording of a model, so
 they are kept once, in `analyses/labels-<hash>.npz`, and each file names its list.
 
 Files saved before 0.5 hold the full table with its names (Perch: logits) and are read as before. `compact` rewrites
@@ -21,7 +21,9 @@ import numpy as np
 
 from storage import CatalogError, connect
 
-FLOOR = 1e-3
+# Under this a score is never shown, but the accuracy check still ranks such sounds into groups: with 0.001 its
+# estimate of the number of calls spread wider in simulation, with 0.0003 it was the same as with every score kept.
+FLOOR = 3e-4
 
 
 def pack(scores):
