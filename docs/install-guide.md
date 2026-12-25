@@ -81,6 +81,8 @@ sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav
 
 0.3.0 で一度開いたデータも、0.2.2 以前の版では開けなくなります。同じように**データは削除せず**、0.3.0 以降を入れ直してください。
 
+0.5.0 で一度開いたデータも、0.4.3 以前の版では開けなくなります（保存してある解析結果を、小さい形に書き直すためです）。古い版で「アプリを更新すると開けます」と出たら、**データは削除せず**、0.5.0 以降を入れ直してください。
+
 Releases のページにある `.sig`、`-update.app.tar.gz`、`latest.json` は、アプリが更新に使うファイルです。自分でダウンロードする必要はありません。
 
 ## データの保存場所とアンインストール
@@ -147,6 +149,7 @@ Version 0.1.3 and earlier cannot do this: install the new version once by hand, 
 Data opened once with 0.2.0 can no longer be opened by 0.1.3 or earlier (analysis results and answers are kept). If an older version tells you to move or delete the data folder, **do not delete it**: install 0.2.0 or later again.
 Likewise, data opened once with 0.2.1 can no longer be opened by 0.2.0 or earlier. If an older version tells you to move or delete the data folder, **do not delete it**: install 0.2.1 or later again.
 Data opened once with 0.3.0 can no longer be opened by 0.2.2 or earlier. Again, **do not delete it**: install 0.3.0 or later again.
+Data opened once with 0.5.0 can no longer be opened by 0.4.3 or earlier, because the saved analysis results are rewritten in a smaller form. If an older version says the data needs a newer app, **do not delete it**: install 0.5.0 or later again.
 The `.sig`, `-update.app.tar.gz` and `latest.json` files on the Releases page are used by the app for updates; you do not need to download them.
 
 ## Data and uninstalling

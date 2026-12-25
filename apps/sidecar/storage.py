@@ -19,9 +19,10 @@ import sqlite_vec
 import labels
 
 
-# Increment whenever the SQLite schema changes.
-SCHEMA_VERSION = 8
-MIGRATABLE_VERSIONS = (2, 3, 4, 5, 6, 7)
+# Increment whenever the SQLite schema changes, or the files kept beside it change in a way an older app cannot read
+# (9: score files in the small form of scores.py). An older app then says the data needs a newer app.
+SCHEMA_VERSION = 9
+MIGRATABLE_VERSIONS = (2, 3, 4, 5, 6, 7, 8)
 
 
 class CatalogError(Exception):

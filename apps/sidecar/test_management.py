@@ -150,9 +150,12 @@ class ManagementCheck(unittest.TestCase):
                         INSERT INTO rollup_scans SELECT id,'japan' FROM analyses;''')
                     labels.put(db,species,1,5,10,'present','rollup_fix',{'family':'Paridae','ai_answer':'Parus major','engines':['perch']})
                     before=[tuple(r) for r in db.execute('SELECT * FROM labels ORDER BY id')]
+                    db.execute('PRAGMA user_version=8')
             with TestClient(create_app(root,root,'test'),headers={'Authorization':'Bearer test'}) as client:
                 with connect(root) as db:
                     self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'rollup%'").fetchall(),[])
+                    # From here on 0.4 says the data needs a newer app: it cannot read the small score files.
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],9)
                     self.assertEqual([tuple(r) for r in db.execute('SELECT * FROM labels ORDER BY id')],before)
                 summary=summaries(root,context(root,1),species)[species]
                 self.assertEqual((summary['status'],[e['origin'] for e in summary['evidence']]),('confirmed',['rollup']))
