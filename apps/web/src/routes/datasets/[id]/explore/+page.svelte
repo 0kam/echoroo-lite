@@ -11,8 +11,8 @@
   import { untrack } from 'svelte';
   import { api } from '$lib/api.svelte';
   import { app,t,activeJob,datasetOf,refreshCatalog,siteOf } from '$lib/app.svelte';
-  import { commonName,type Species } from '$lib/species';
-  import { fill,modelIntro,modelName } from '$lib/workflow';
+  import type { Species } from '$lib/species';
+  import { fill,modelIntro } from '$lib/workflow';
   import AudioRegion from '$lib/AudioRegion.svelte';
   import JobStatus from '$lib/JobStatus.svelte';
   import MapEntries,{HEARD,NOT_HEARD,type MapOverlay} from '$lib/MapEntries.svelte';
@@ -196,7 +196,6 @@
   $effect(()=>{askNames([...wanted?[wanted]:[],...picks.state.recent,...Object.values(picks.state.items).flatMap(i=>[...i.species?[i.species]:[],...i.background])]);});
   const listOf=<T extends Named>(items:T[],share:(item:T)=>number)=>items.map(item=>`${speciesName(item)} ${pct(share(item))}`).join(t('eSep'));
   // Below one sound in five with a bird named by the AI, the group is more likely silence or insects than a bird.
-  // The sidecar counts the AI's first answers, as the flags and the "AI answer" beside a sound do.
   const suggested=(g:Group)=>g.hint_rate<.2?[]:g.top_species;
   const aiHint=(g:Group)=>!suggested(g).length?fill('eNoAiHint',{rate:pct(g.hint_rate)})
     :fill('eAiHint',{list:listOf(g.top_species,s=>s.share),rate:pct(g.hint_rate)});
@@ -212,7 +211,7 @@
   // Where each child's numbered badge goes: the median of its points, in map coordinates.
   let marks:{x:number;y:number}[]=[];
   // From the ways into the map: answers given by ear, the sounds the open way points at (its targets) and the groups it suggests.
-  let overlay=$state.raw<MapOverlay>({entry:'unsure',marks:[],targets:[],groups:[],guess:new Map()});
+  let overlay=$state.raw<MapOverlay>({entry:'species',marks:[],targets:[],groups:[]});
   // The same, by position: the mark of each answered sound and which sounds are targets.
   let markAt=new Map<number,1|2>();
   const targetAt=$derived(new Set(overlay.targets));
@@ -223,9 +222,8 @@
   // Suggested groups get a flag, lettered as in the list; not the group being viewed or one around it: the user is there already.
   const offered=$derived(node?overlay.groups.map((g,index)=>({...g,letter:'ABCDEFGHIJ'[index]})).filter(g=>!(g.lo<=node.lo&&node.hi<=g.hi)):[]);
   // What the open way says about a sound, shown beside it in the lists and in the current-sound card.
-  const badge=(at:number|undefined)=>{if(at===undefined||!targetAt.has(at))return '';const guess=overlay.guess.get(at);
-    return overlay.entry==='examples'?t('meBadge_examples'):overlay.entry==='species'?wanted?fill('meBadge_species',{name:taxonName(wanted)}):''
-      :guess?fill('meBadge_unsure',{name:commonName(guess,app.locale)||guess.scientific_name}):'';};
+  const badge=(at:number|undefined)=>{if(at===undefined||!targetAt.has(at))return '';
+    return overlay.entry==='examples'?t('meBadge_examples'):wanted?fill('meBadge_species',{name:taxonName(wanted)}):'';};
   // Each flag in map coordinates: the middle of the group's points and half the width and height of their middle 90%, so a few far points do not stretch it.
   let flags:{node:number;letter:string;x:number;y:number;rx:number;ry:number}[]=[];
   function plant(){const all=points;flags=!all?[]:offered.map(g=>{
@@ -439,7 +437,7 @@
       {#if build.error==='no_search_embeddings'}<Button href={resolve(`/datasets/${id}`)}>{t('eBackToAnalyse')}</Button>{/if}</section>{/if}
     {#if node}
       <p class="muted">{fill('eMadeFrom',{date:made(data.created_at),model:modelIntro(data.engine),n:data.segment_count.toLocaleString(app.locale)})}</p>
-      <MapEntries bind:this={entries} datasetId={id} node={node.node} ai={modelName(data.engine)} go={enter} onoverlay={overlayed} onspecies={value=>wanted=value}/>
+      <MapEntries bind:this={entries} datasetId={id} node={node.node} go={enter} onoverlay={overlayed} onspecies={value=>wanted=value}/>
       <div class="explore">
         <section class="panel stack map-panel" aria-label={t('eMapHeading')}>
           {#if pointsError}<p class="error" role="alert">{t(pointsError)}</p>{/if}

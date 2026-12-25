@@ -11,7 +11,6 @@
   import Spinner from '$lib/ui/Spinner.svelte';
   import JobStatus from '$lib/JobStatus.svelte';
   import { createTask } from '$lib/ui/task.svelte';
-  import { NO_JAPAN,familyName,rollupTitle,speciesName,type RollupSummary } from '$lib/rollups';
   const id=$derived(Number(page.params.id));
   const job=$derived(activeJob());
   const siteJobs=$derived(app.jobs.filter(j=>app.datasets.find(d=>d.id===j.dataset_id)?.site_id===app.datasets.find(d=>d.id===id)?.site_id));
@@ -38,19 +37,8 @@
   // Saved reports are counted in the background; without an answer the link is simply not shown.
   let saved=$state(0);
   $effect(()=>{const current=id;saved=0;api<unknown[]>(`/datasets/${current}/exports`).then(list=>{if(current===id)saved=list.length;},()=>{});});
-  // Sounds the AI answered with a bird not usual at the site in that season, by family; loaded behind the species list.
-  let rollups=$state<RollupSummary|null>(null);
   let heardTotal=$state(0);
   $effect(()=>{const current=id;heardTotal=0;api<{total:number}>(`/datasets/${current}/heard/records?limit=1`).then(value=>{if(current===id)heardTotal=value.total;},()=>{});});
-  // Values, not `result` itself, which every refresh replaces.
-  const scope=$derived(result?rangeQuery(result.start_date,result.end_date):''),revision=$derived(result?.analysed_recordings);
-  $effect(()=>{const current=id,period=scope;void revision;if(!period)return;untrack(()=>rollups??=cached<RollupSummary>(`/datasets/${current}/rollups?${period}`)??null);
-    // While roll-ups are still being found behind the page (a site analysed by an earlier version), the list is asked for again.
-    let timer:ReturnType<typeof setTimeout>|undefined,gone=false;
-    const load=()=>fresh<RollupSummary>(`/datasets/${current}/rollups?${period}`).then(value=>{if(gone||current!==id)return;rollups=value;if(value.pending)timer=setTimeout(load,5000);},()=>{});
-    void load();return()=>{gone=true;clearTimeout(timer);};});
-  const rollupTotal=$derived(rollups?.families.reduce((sum,row)=>sum+row.sounds,0)??0);
-  const listSep=$derived(app.locale==='ja'?'・':', ');
   const analyze=createTask(async()=>{await api('/jobs',{dataset_id:id,recording_id:null});await refreshCatalog();},{toast:true});
   const range=$derived(result?`?${rangeQuery(result.start_date,result.end_date)}`:'');
   type Row=Overview['species'][number];
@@ -69,12 +57,12 @@
   const leftSounds=$derived(left.reduce((sum,sounds)=>sum+sounds,0)),effort=$derived(workload(leftSounds));
   const days=$derived(result?Math.round((Date.parse(result.end_date)-Date.parse(result.start_date))/86400000)+1:0);
   const unanalysed=$derived(result?result.records-result.analysed_recordings:0);
-  // Recordings analysed by an earlier version that the user chose to analyse again, when nothing else is left to analyse.
+  // Recordings whose results come from an older model file, when nothing else is left to analyse.
   const redoLeft=$derived(result&&!unanalysed?Math.max(0,...result.pending_analysis.map(work=>work.recordings)):0);
   const estimate=$derived(result?analysisSeconds(result.pending_analysis):null);
   // Over 30 minutes, point to the faster Kinglet AIs unless one is already the main AI.
   const suggestFaster=$derived(estimate!=null&&estimate>1800&&!app.ai.main.startsWith('kinglet')&&app.ai.models.some(m=>m.id.startsWith('kinglet')&&m.available));
-  // Which folded parts ("few", "rare", the out-of-Japan answers) were opened or closed, kept for going back to this page.
+  // Which folded parts ("few", "rare") were opened or closed, kept for going back to this page.
   const foldKey=`echoroo-groups-${page.params.id}`;
   const folds:Record<string,boolean>=(()=>{try{return JSON.parse(sessionStorage.getItem(foldKey)||'{}');}catch{return {};}})();
   // Only a state that differs from the default is kept, so the opening's own toggle event changes nothing.
@@ -112,7 +100,7 @@
       <!-- While analysis runs, only the running state below is shown. -->
       {#if !jobHere}<span>{t(result.analysed_recordings===result.records?'wComplete':result.analysed_recordings?'wPartial':'cell_unanalysed')}</span>{/if}</div></div>
       {#if result.mixed_models}<p class="notice">{t('wModelVersions')}</p>{/if}
-      <!-- Old results the user chose to analyse again (UpgradeQuestion) wait here until that analysis has run. -->
+      <!-- Results of an older model file (Kinglet 0.2.0) count as not analysed; said here until that analysis has run. -->
       {#if redoLeft&&!jobHere}<p class="notice">{fill('upLeft',{n:redoLeft})}</p>{/if}
       {#if !jobHere&&siteJobs[0]?.status==='failed'&&(unanalysed>0||redoLeft)}<p class="error" role="alert">{t('upFailed')}</p>{/if}
       <!-- Before and during analysis the box is already there, so progress does not push the page around. -->
@@ -137,21 +125,10 @@
       {/if}{/each}
       {#if !result.species.length}<p>{t(result.models.length?'wNoSpecies':'wNoAnalysis')}</p>{/if}
     </section>
-    {#if rollups?.families.length||rollups?.pending}<section class="panel">{#if rollups.pending}<p class="notice" role="status">{fill('ruPending',{n:rollups.pending.toLocaleString(app.locale)})}</p>{/if}<details class="rollup-box" open={folds.rollups??false} ontoggle={e=>fold('rollups',e.currentTarget.open)}>
-      <summary><h2>{fill('ruBoxOpen',{n:rollupTotal.toLocaleString(app.locale)})}</h2></summary>
-      <p>{t('ruBoxLead')} <strong>{t('ruBoxFamily')}</strong> {t('ruBoxHint')}</p>
-      <div class="table-wrap"><table class="rollups"><thead><tr><th>{t('ruColFamily')}</th><th>{t('ruColSounds')}</th><th>{t('ruColGuess')}</th><th></th></tr></thead><tbody>
-        {#each rollups.families as row (row.family?.id??NO_JAPAN)}<tr><td><strong>{rollupTitle(row.family)}</strong>{#if row.family}<i class="scientific-name">{row.family.scientific_name}</i>
-          {:else}{fill((row.families??0)>(row.examples?.length??0)?'ruNoneFamilies':'ruNoneFamiliesAll',{names:(row.examples??[]).map(familyName).join(listSep),n:row.families??0})}{/if}</td>
-          <td>{row.sounds>row.left?fill('ruSoundsChecked',{n:row.sounds.toLocaleString(app.locale),checked:row.sounds-row.left}):fill('ruSounds',{n:row.sounds.toLocaleString(app.locale)})}</td>
-          <td>{row.guesses.map(speciesName).join(listSep)}</td>
-          <td><Button href={`${resolve(`/datasets/${id}/rollups/${row.family?.scientific_name??NO_JAPAN}`)}${range}`}>{t('ruListen')}</Button></td></tr>{/each}
-      </tbody></table></div></details></section>{/if}
     <section class="panel stack"><h2>{t('sFindMissing')}</h2><p>{t('sFindMissingHint')}</p>
       <div><Button variant={!result.species.length&&!unanalysed?'primary':'default'} href={`${resolve(`/datasets/${id}/search`)}${range}`}>{t('sFindByExample')}</Button></div></section>{:else}<p>{t('wNoAnalysis')}</p>{/if}
   {:else if loading}<p role="status"><Spinner/> {t('wPreparing')}</p>{/if}
 </div>
-<style>.year{max-width:180px}td a{display:block;min-height:44px;text-decoration:none}td a strong{text-decoration:underline}.table-wrap{margin-top:8px}td{vertical-align:middle}.group{margin-top:24px}details.group>summary{cursor:pointer}details.group>summary h3{display:inline}.next-step p{margin:0 0 12px}table{table-layout:fixed}col.name{width:28%}col.state{width:22%}table.rollups{table-layout:auto}table.rollups td:last-child{text-align:right}td{overflow-wrap:break-word}
+<style>.year{max-width:180px}td a{display:block;min-height:44px;text-decoration:none}td a strong{text-decoration:underline}.table-wrap{margin-top:8px}td{vertical-align:middle}.group{margin-top:24px}details.group>summary{cursor:pointer}details.group>summary h3{display:inline}.next-step p{margin:0 0 12px}table{table-layout:fixed}col.name{width:28%}col.state{width:22%}td{overflow-wrap:break-word}
   .entries{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.entry{display:block;padding:16px 20px;color:inherit;text-decoration:none}.entry:hover{background:rgb(var(--stone-200))}
-  .entry strong{display:block;font-size:18px;color:rgb(var(--primary-700));text-decoration:underline}
-  .rollup-box>summary{min-height:44px;padding:10px 0;cursor:pointer}.rollup-box>summary h2{display:inline}.rollup-box>p{margin:8px 0;font-size:16px}</style>
+  .entry strong{display:block;font-size:18px;color:rgb(var(--primary-700));text-decoration:underline}</style>

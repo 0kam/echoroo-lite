@@ -19,9 +19,10 @@ import sqlite_vec
 import labels
 
 
-# Increment whenever the SQLite schema changes.
-SCHEMA_VERSION = 8
-MIGRATABLE_VERSIONS = (2, 3, 4, 5, 6, 7)
+# Increment whenever the SQLite schema changes, or the files kept beside it change in a way an older app cannot read
+# (9: score files in the small form of scores.py). An older app then says the data needs a newer app.
+SCHEMA_VERSION = 9
+MIGRATABLE_VERSIONS = (2, 3, 4, 5, 6, 7, 8)
 
 
 class CatalogError(Exception):
@@ -223,11 +224,8 @@ def initialize(root):
         """)
         db.executescript(labels.SCHEMA)
         labels.upgrade(db)
-        import rollups
-        db.executescript(rollups.SCHEMA)
-        if 'basis' not in columns(db, 'rollup_scans'):
-            # What the roll-ups were found on (rollups.scan); NULL: an earlier version's, found again once.
-            db.execute('ALTER TABLE rollup_scans ADD COLUMN basis TEXT')
+        # Derived data of 0.3-0.4. The answers given to it are labels (source 'rollup_fix') and stay.
+        db.executescript('DROP TABLE IF EXISTS rollups; DROP TABLE IF EXISTS rollup_scans;')
         import test_sounds
         db.executescript(test_sounds.SCHEMA)
         if 'fixed_at' not in columns(db, 'test_phases'):

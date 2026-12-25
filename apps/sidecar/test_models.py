@@ -472,7 +472,7 @@ class ModelsTest(unittest.TestCase):
                 response=client.post('/models/benchmark')
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertEqual(bird['app_data'],(directory/'birdnet').resolve())
-                self.assertEqual(bird['loads'],['geo','acoustic','geo'])  # the first: the roll-ups' range model, loaded once
+                self.assertEqual(bird['loads'],['acoustic','geo','geo'])  # the last: the results page's range model, loaded once
                 with connect(data) as db:
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM recordings').fetchone()[0],1)
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM analyses').fetchone()[0],0)
@@ -482,7 +482,7 @@ class ModelsTest(unittest.TestCase):
                 job=wait_job(client)
                 self.assertEqual((job['status'],job['error']),('complete',None))
                 self.assertEqual({r['engine'] for r in client.get('/recordings/1/results').json()},{'perch','birdnet'})
-                self.assertEqual(bird['loads'],['geo','acoustic','geo','acoustic','geo'])
+                self.assertEqual(bird['loads'],['acoustic','geo','geo','acoustic','geo'])
 
     def test_old_benchmarks_are_dropped_without_changing_selection(self):
         for old in ({'minutes_per_hour':{'perch':.3}}, {'seconds_per_hour':{'perch':67}},
@@ -690,10 +690,11 @@ class ModelsTest(unittest.TestCase):
                 expected = 1 / (2 + 316 * np.exp(-10))
                 self.assertAlmostEqual(result['candidates'][0]['score'], expected, places=6)
                 with np.load(result['scores_path'], allow_pickle=False) as saved:
-                    self.assertEqual(set(saved.files), {'scores','labels'})
+                    # Kept small: 16-bit floats, and a score under the floor (here 0.00002) as 0.
+                    self.assertEqual(set(saved.files), {'scores','labels_file','floor'})
                     self.assertEqual(saved['scores'].shape, (3,14795))
-                    np.testing.assert_allclose(saved['scores'][:, :2], expected, rtol=1e-6)
-                    np.testing.assert_allclose(saved['scores'][:, 2:318], expected * np.exp(-10), rtol=1e-6)
+                    np.testing.assert_allclose(saved['scores'][:, :2], expected, rtol=5e-4)
+                    self.assertFalse(saved['scores'][:, 2:].any())
                 kinglet_wave = next(wave for engine, _, wave in calls if engine=='kinglet-s')
                 self.assertEqual(kinglet_wave.shape, (3,160000))
                 self.assertTrue(np.all(kinglet_wave[-1,32000:]==0))

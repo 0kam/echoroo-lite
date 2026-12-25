@@ -12,6 +12,8 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 import labels
+from presence import summaries
+from results_workflow import context
 from server import create_app
 from storage import connect, initialize
 
@@ -130,6 +132,39 @@ class ManagementCheck(unittest.TestCase):
                     self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
                 self.assertEqual(client.get('/sites/2/management').json()['detail'],'not_found')
             self.assertTrue(all(p.read_bytes()==content for p,content in originals.items()))
+
+    def test_abolished_rollups_are_dropped_and_their_answers_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            with TestClient(create_app(root,root,'test'),headers={'Authorization':'Bearer test'}) as client:
+                self.populate(root,client)
+                species=client.get('/species?q=Parus cinereus').json()[0]['id']
+                with connect(root) as db:
+                    # The tables as 0.4 made them, and an answer given on a roll-up page.
+                    db.executescript('''CREATE TABLE rollups (
+                            analysis_id INTEGER NOT NULL REFERENCES analyses, start_s REAL NOT NULL, end_s REAL NOT NULL,
+                            family TEXT NOT NULL, score REAL NOT NULL, top_label TEXT NOT NULL, top_score REAL NOT NULL,
+                            japan_label TEXT, PRIMARY KEY(analysis_id,start_s));
+                        CREATE TABLE rollup_scans (analysis_id INTEGER PRIMARY KEY REFERENCES analyses, basis TEXT);
+                        INSERT INTO rollups SELECT id,5,10,'Paridae',.9,'Parus major',.9,NULL FROM analyses;
+                        INSERT INTO rollup_scans SELECT id,'japan' FROM analyses;''')
+                    labels.put(db,species,1,5,10,'present','rollup_fix',{'family':'Paridae','ai_answer':'Parus major','engines':['perch']})
+                    before=[tuple(r) for r in db.execute('SELECT * FROM labels ORDER BY id')]
+                    db.execute('PRAGMA user_version=8')
+            with TestClient(create_app(root,root,'test'),headers={'Authorization':'Bearer test'}) as client:
+                with connect(root) as db:
+                    self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'rollup%'").fetchall(),[])
+                    # From here on 0.4 says the data needs a newer app: it cannot read the small score files.
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],9)
+                    self.assertEqual([tuple(r) for r in db.execute('SELECT * FROM labels ORDER BY id')],before)
+                summary=summaries(root,context(root,1),species)[species]
+                self.assertEqual((summary['status'],[e['origin'] for e in summary['evidence']]),('confirmed',['rollup']))
+                preview=client.get('/sites/1/delete-preview').json()
+                response=client.post('/sites/1/delete',json={'revision':preview['revision']})
+                self.assertEqual(response.status_code,200,response.text)
+                with connect(root) as db:
+                    self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM labels WHERE source='rollup_fix'").fetchone()[0],0)
 
     def test_site_states_count_analysed_recordings(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -276,7 +276,10 @@ check uses a temporary catalog. Kinglet v0.4.0 computes logits as `feature @ W.T
 with a default detection threshold of 0.1; its embeddings are scaled to unit length.
 BirdNET 2.4 uses uncalibrated sigmoid scores;
 BirdNET V3 uses uncalibrated probability outputs without another sigmoid.
-Perch displays uncalibrated softmax scores over all 14,795 classes, retaining original logits.
+Perch displays uncalibrated softmax scores over all 14,795 classes; since 0.5.0 these scores are what is saved
+(earlier versions kept the logits, and `scores.py` still reads those files).
+Since 0.5.0 every engine's scores are saved for all classes as 16-bit floats with scores under 0.0003 as 0, and the
+class names once per model (`analyses/labels-<hash>.npz`); files from earlier versions are rewritten after startup.
 Perch and both BirdNET engines retain a default threshold of 0.1.
 BirdNET candidates use the recording site's saved region list, Perch, Kinglet and BirdNET V3 use the bundled
 Japanese-bird candidate list.

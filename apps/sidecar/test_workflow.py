@@ -39,11 +39,12 @@ class WorkflowCheck(unittest.TestCase):
                     job=db.execute("INSERT INTO jobs(dataset_id,status,total) VALUES(1,'done',2)").lastrowid
                 labels=['Horornis diphone_Japanese Bush Warbler','Parus minor_Japanese Tit','Accipiter gentilis_Northern Goshawk']
                 bird=np.repeat([[.2,.2,.1],[.099,.2,.099],[.099,.2,.099],[.099,.099,.099]],5,axis=0)
-                save(root,job,record,'birdnet',{'model_sha256':'birdnet','species':labels},dict(
+                old=patch('analysis.write',np.savez_compressed)  # as versions before 0.5 saved: BirdNET rows, Perch logits
+                with old:save(root,job,record,'birdnet',{'model_sha256':'birdnet','species':labels},dict(
                     labels=np.tile(labels,20),scores=bird.ravel(),start_s=np.repeat(np.arange(20)*3,3),end_s=np.repeat(np.arange(1,21)*3,3)),[])
                 probs=np.repeat([[.2,.2,.01],[.2,.2,.01],[.2,.2,.01],[.2,.05,.01]],3,axis=0)
                 perch_labels=['Horornis diphone','Parus cinereus','Astur gentilis']
-                save(root,job,record,'perch',{'model_sha256':'perch','candidate_filter':{'species':perch_labels}},dict(
+                with old:save(root,job,record,'perch',{'model_sha256':'perch','candidate_filter':{'species':perch_labels}},dict(
                     labels=perch_labels+['Other'],logits=np.log(np.column_stack([probs,1-probs.sum(axis=1)]))),[])
                 first=client.get('/datasets/1/overview').json()
                 rows=first['species']
@@ -128,7 +129,7 @@ class WorkflowCheck(unittest.TestCase):
                     record=dict(db.execute('SELECT * FROM recordings').fetchone())
                     job=db.execute("INSERT INTO jobs(dataset_id,status,total) VALUES(1,'done',1)").lastrowid
                 labels=[taxon['scientific_name'] for taxon in (usual,unusual,unmapped)]
-                save(root,job,record,'perch',{'model_sha256':'perch','candidate_filter':{'species':labels}},dict(
+                with patch('analysis.write',np.savez_compressed):save(root,job,record,'perch',{'model_sha256':'perch','candidate_filter':{'species':labels}},dict(
                     labels=labels+['Other'],logits=np.log(np.tile([.4,.3,.2,.1],(3,1)))),[])
                 with connect(root) as db:
                     db.executemany('''INSERT INTO labels(taxon_id,recording_id,start_s,end_s,verdict,source)
@@ -202,7 +203,7 @@ class WorkflowCheck(unittest.TestCase):
                     record=dict(db.execute('SELECT * FROM recordings').fetchone())
                     job=db.execute("INSERT INTO jobs(dataset_id,status,total) VALUES(1,'running',1)").lastrowid
                 label='Horornis diphone_Japanese Bush Warbler'
-                save(root,job,record,'birdnet',{'species':[label],'model_sha256':'test-birdnet'},dict(labels=np.repeat(label,5),start_s=np.arange(5)*3,
+                with patch('analysis.write',np.savez_compressed):save(root,job,record,'birdnet',{'species':[label],'model_sha256':'test-birdnet'},dict(labels=np.repeat(label,5),start_s=np.arange(5)*3,
                      end_s=np.arange(1,6)*3,scores=np.array([.1,.8,.2,.3,.4])),[])
                 with connect(root) as db:analysis=dict(db.execute('SELECT * FROM analyses').fetchone())
                 self.assertEqual(list((root/'analyses').rglob('*.windows.npz')), [])

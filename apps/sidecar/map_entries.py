@@ -1,8 +1,8 @@
-"""Ways into the sound map: which groups to visit, by where the AI likely mixed species up, by a species, or by example sounds.
+"""Ways into the sound map: which groups to visit, by a species or by example sounds.
 
 Each way names target sounds on the current map and flags the groups where they are dense (see `flags`); targets
-outside every flagged group are counted as scattered. Nothing is stored: the map's points, the answers given by ear
-and the roll-ups are read each time.
+outside every flagged group are counted as scattered. Nothing is stored: the map's points and the answers given by ear are
+read each time.
 """
 import json
 from functools import lru_cache
@@ -12,7 +12,7 @@ import numpy as np
 
 from explore import PCA_DIMS, SCORE_THRESHOLD, _current_run
 from labels import LATEST
-from species import canonical_scientific_name, names_for
+from species import names_for
 from storage import CatalogError, connect
 
 NEIGHBOURS = 10  # sounds counted as "near" an example
@@ -32,7 +32,7 @@ def _same(point, row):
 def _load(db, run, candidates=True):
     """The map's points in position order, its tree, and for each point what was answered by ear in it. Without
     `candidates` the points have none (the ways in that do not look at the AI's candidates)."""
-    points = [dict(r) for r in db.execute(f'''SELECT p.position,p.segment_id,{'p.candidates,' if candidates else ''}a.recording_id,s.analysis_id,s.start_s,s.end_s
+    points = [dict(r) for r in db.execute(f'''SELECT p.position,p.segment_id,{'p.candidates,' if candidates else ''}a.recording_id,s.start_s,s.end_s
         FROM explore_points p JOIN segments s ON s.id=p.segment_id JOIN analyses a ON a.id=s.analysis_id
         WHERE p.run_id=? ORDER BY p.position''', (run['id'],))]
     for point in points if candidates else ():
@@ -151,17 +151,6 @@ def by_species(root, dataset_id, species_id):
     else:
         mine = lambda n: n == name
     detected = np.array([any(score >= SCORE_THRESHOLD for n, score in p['candidates'] if mine(n)) for p in points], dtype=bool)
-    # A species not on the Japan checklist is no candidate of a point (those are Japan's birds): it is the AI's first
-    # answer of a roll-up. A checklist species not usual here can be both; a sound is one position, counted once.
-    # Nothing is left out here; the display threshold is the only bar, as for Japan's birds.
-    with connect(root) as db:
-        at = {(p['analysis_id'], round(p['start_s'], 3)): p['position'] for p in points}
-        for row in db.execute('''SELECT u.analysis_id,u.start_s,u.top_label,a.engine FROM rollups u JOIN analyses a ON a.id=u.analysis_id
-                WHERE u.top_score>=? AND u.analysis_id IN (SELECT value FROM json_each(?))''',
-                (SCORE_THRESHOLD, json.dumps(sorted({p['analysis_id'] for p in points})))):
-            position = at.get((row['analysis_id'], round(row['start_s'], 3)))
-            if position is not None and mine(canonical_scientific_name(row['engine'], row['top_label']) or ''):
-                detected[position] = True
     for grown, positions in _species_ai(root, dataset_id, points).items():
         if mine(grown):
             detected[positions] = True
@@ -171,8 +160,8 @@ def by_species(root, dataset_id, species_id):
 
 
 def detections(root, dataset_id, taxa):
-    """How many of the map's sounds an AI detected each taxon in, by the rule of `by_species` (a point candidate or
-    a roll-up's first answer at the display threshold, or a species AI's detection; a family counts its species): {scientific name: sounds}.
+    """How many of the map's sounds an AI detected each taxon in, by the rule of `by_species` (a point
+    candidate at the display threshold, or a species AI's detection; a family counts its species): {scientific name: sounds}.
     `taxa`: (scientific name, rank) pairs. Empty when the site has no map yet."""
     from taxa import family_of
     try:
@@ -187,17 +176,10 @@ def detections(root, dataset_id, taxa):
     found = {}  # position -> the wanted taxa detected there
     with connect(root) as db:
         points, _, _ = _load(db, run)
-        at = {(p['analysis_id'], round(p['start_s'], 3)): p['position'] for p in points}
         for p in points:
             for name, score in p['candidates']:
                 if score >= SCORE_THRESHOLD and hit(name):
                     found.setdefault(p['position'], set()).update(hit(name))
-        for row in db.execute('''SELECT u.analysis_id,u.start_s,u.top_label,a.engine FROM rollups u JOIN analyses a ON a.id=u.analysis_id
-                WHERE u.top_score>=? AND u.analysis_id IN (SELECT value FROM json_each(?))''',
-                (SCORE_THRESHOLD, json.dumps(sorted({p['analysis_id'] for p in points})))):
-            position, name = at.get((row['analysis_id'], round(row['start_s'], 3))), canonical_scientific_name(row['engine'], row['top_label']) or ''
-            if position is not None and hit(name):
-                found.setdefault(position, set()).update(hit(name))
     for name, positions in _species_ai(root, dataset_id, points).items():
         for position in positions if hit(name) else ():
             found.setdefault(position, set()).update(hit(name))
@@ -297,29 +279,3 @@ def recorded(root, dataset_id, node):
         if at is not None:
             found.append({**_public(row, taxa, zone), 'position': at})
     return found
-
-
-def unsure(root, dataset_id):
-    """Entry C: groups with many sounds the AI likely mixed up: its first answer was a bird not usual at the
-    site in that season (rollups.py) and the roll-up reaches rollups.AWAY_SCORE, as on the site page's list. `guess`: for each target, in order,
-    which of `guesses` the AI answered."""
-    from rollups import AWAY_SCORE, _guess, catch_up
-    _, engine, _, run = _current_run(root, dataset_id)
-    if run is None:
-        raise CatalogError('not_found')
-    # The map reads the same roll-ups as the site page; `pending` says how many analyses' are still being found.
-    pending = catch_up(root, dataset_id)
-    with connect(root) as db:
-        points, nodes, answers = _load(db, run, False)
-        at = {(p['analysis_id'], round(p['start_s'], 3)): p['position'] for p in points}
-        labels = {}  # position -> the species the AI answered
-        for row in db.execute('SELECT analysis_id,start_s,top_label FROM rollups WHERE score>=? AND analysis_id IN (SELECT value FROM json_each(?))',
-                              (AWAY_SCORE, json.dumps(sorted({p['analysis_id'] for p in points})))):
-            position = at.get((row['analysis_id'], round(row['start_s'], 3)))
-            if position is not None:
-                labels[position] = row['top_label']
-        guesses = {label: _guess(db, {'top_engine': engine, 'top_label': label}) for label in sorted(set(labels.values()))}
-    away = np.zeros(len(points), dtype=bool)
-    away[list(labels)] = True
-    found, names = _found(points, nodes, answers, away), list(guesses)
-    return {**found, 'pending': pending, 'guesses': list(guesses.values()), 'guess': [names.index(labels[at]) for at in found['targets']]}

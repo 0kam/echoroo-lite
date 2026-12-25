@@ -157,6 +157,16 @@ def _batch_paths(root, batch, allowed, records):
     return folder / (key + '.npz'), folder / (species_key + '.species.npz')
 
 
+def _save_batch(stream, **arrays):
+    """As np.savez_compressed, at the quickest level. What is kept per batch is mostly zeros: 10,000 recordings took
+    11.2 GB as they were and 0.5 GB like this, for 22 s more on a first summary of about two minutes. numpy's own
+    level (6) took about three times as long to write for about a third less."""
+    with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for name, array in arrays.items():
+            with archive.open(name + '.npy', 'w', force_zip64=True) as member:
+                np.lib.format.write_array(member, np.asanyarray(array), allow_pickle=False)
+
+
 def _write_species_index(path, batch, labels, codes, sizes, starts, scores, best):
     total = sum(int(windows) for _, windows in sizes)
     columns = [[np.full(total, np.nan), np.full(total, np.nan)] for _ in labels]
@@ -177,9 +187,9 @@ def _write_species_index(path, batch, labels, codes, sizes, starts, scores, best
     temporary = path.with_suffix('.' + uuid4().hex + '.tmp')
     try:
         with temporary.open('wb') as stream:
-            np.savez(stream, labels=labels, analysis_ids=analysis_ids, recording_ids=recording_ids,
-                     starts=starts, **{f'{kind}{i}': column[k] for i, column in enumerate(columns)
-                                      for k, kind in enumerate(('s', 'b'))})
+            _save_batch(stream, labels=labels, analysis_ids=analysis_ids, recording_ids=recording_ids,
+                        starts=starts, **{f'{kind}{i}': column[k] for i, column in enumerate(columns)
+                                         for k, kind in enumerate(('s', 'b'))})
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -241,7 +251,7 @@ def classification_batches(root, db, analyses, records, include_best=True, index
             temporary = path.with_suffix('.' + uuid4().hex + '.tmp')
             try:
                 with temporary.open('wb') as stream:
-                    np.savez(stream, **dict(zip(fields, stored)))
+                    _save_batch(stream, **dict(zip(fields, stored)))
                 temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -298,32 +308,23 @@ def cached_windows(path, size, mtime, engine, seconds, allowed, mapping_sha=''):
 
 def read_classification_windows(analysis, seconds, allowed):
     """Return complete model-native windows, excluding any zero-padded tail."""
-    from scipy.special import softmax
+    from scores import read
     native = window_s(analysis['engine'])
     slots = int(seconds // native)
-    with np.load(analysis['scores_path'], allow_pickle=False) as saved:
-        if analysis['engine'] == 'perch':
-            labels, logits = saved['labels'], saved['logits']
-            if logits.ndim != 2 or logits.shape[1] != len(labels) or not np.isfinite(logits).all():
-                raise CatalogError('invalid_scores')
-            included = np.isin(labels, [s.partition('_')[0] for s in allowed])
-            labels = labels[included]
-            scores = softmax(logits.astype(np.float64), axis=1)[:slots, included]
-            present = np.ones(len(scores), dtype=bool)
-        elif analysis['engine'] != 'birdnet' or 'start_s' not in saved.files:
-            # Dense all-class scores; BirdNET 2.4 saves them this way since 0.3 (earlier: one row per detection).
-            labels, scores = saved['labels'], saved['scores']
-            if (labels.ndim != 1 or scores.ndim != 2 or scores.shape[1] != len(labels)
-                    or not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1))):
-                raise CatalogError('invalid_scores')
-            included = np.isin(labels, allowed)
-            labels, scores = labels[included], scores[:slots, included]
-            present = np.ones(len(scores), dtype=bool)
-            if analysis['engine'] == 'birdnet':
-                known = np.array([canonical_scientific_name('birdnet', label) is not None for label in labels], dtype=bool)
-                labels = np.array([canonical_scientific_name('birdnet', label) for label in labels[known]])
-                scores = scores[:, known]
-        else:
+    dense = read(analysis['scores_path'])
+    if dense is not None:
+        # Every class's score; BirdNET 2.4 saves them this way since 0.3 (earlier: one row per detection).
+        scores, labels = dense
+        # Perch names a class by its scientific name alone.
+        included = np.isin(labels, [s.partition('_')[0] for s in allowed] if analysis['engine'] == 'perch' else allowed)
+        labels, scores = labels[included], scores[:slots, included]
+        present = np.ones(len(scores), dtype=bool)
+        if analysis['engine'] == 'birdnet':
+            known = np.array([canonical_scientific_name('birdnet', label) is not None for label in labels], dtype=bool)
+            labels = np.array([canonical_scientific_name('birdnet', label) for label in labels[known]])
+            scores = scores[:, known]
+    else:
+        with np.load(analysis['scores_path'], allow_pickle=False) as saved:
             raw_labels = saved['labels']
             labels = np.array(sorted(label for label in ({str(s) for s in raw_labels} & set(allowed))
                                      if canonical_scientific_name(analysis['engine'], label)))
